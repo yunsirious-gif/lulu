@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>누계 보기 — 부산항 물량 대시보드</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>누계 보기 — 부산항 컨테이너 터미널 물량</h1>
+  <div class="meta" id="metaLabel">단위: TEU</div>
+</header>
+<nav class="nav">
+  <a href="index.html" class="nav-home">↩ 메인</a>
+  <a href="port.html">홈</a>
+  <a href="monthly.html">월별 보기</a>
+  <a href="cumulative.html" class="active">누계 보기</a>
+  <a href="carrier.html">선사별 보기</a>
+</nav>
+<main>
+  <div id="errBanner"></div>
+
+  <div class="year-picker">
+    <label for="yearSelect">연도</label>
+    <select id="yearSelect"></select>
+    <span id="yearMeta" class="year-meta"></span>
+  </div>
+
+  <h2 id="sectionTitle">9개 터미널 연간 누계</h2>
+
+  <div class="kpi-grid" id="kpis"></div>
+
+  <div class="card-grid">
+    <div class="card">
+      <h3>누계 막대 (정렬)</h3>
+      <div class="chart-box tall"><canvas id="chartBar"></canvas></div>
+    </div>
+    <div class="card">
+      <h3>점유율 도넛</h3>
+      <div class="chart-box tall"><canvas id="chartDonut"></canvas></div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <label>화물 구분 정렬:</label>
+    <button class="toggle active" data-metric="total">총계</button>
+    <button class="toggle" data-metric="tradeSub">수출입</button>
+    <button class="toggle" data-metric="tsTotal">환적</button>
+    <button class="toggle" data-metric="fullSub">FULL</button>
+    <button class="toggle" data-metric="emptySub">EMPTY</button>
+  </div>
+
+  <div class="card">
+    <h3 id="tableTitle">누계 상세 표 (선택 화물구분 기준 정렬)</h3>
+    <div style="overflow-x:auto">
+      <table id="tableCum">
+        <thead>
+          <tr>
+            <th>순위</th><th>터미널</th>
+            <th>총계</th><th>수출입</th><th>환적</th>
+            <th>FULL</th><th>EMPTY</th>
+            <th>총계 비중</th><th>월평균</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 id="bptMixTitle">BPT 화물 구성</h3>
+    <div class="chart-box short"><canvas id="chartBptMix"></canvas></div>
+  </div>
+</main>
+<footer class="footer">workmate · 부산항 물량 대시보드 (2024~2026)</footer>
+<script src="data.js"></script>
+<script>
+window.addEventListener('error', e => {
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 페이지 렌더링 중 오류가 발생했습니다.</b><br>' + (e.message||'') + '<br><small>브라우저 콘솔(F12)에서 자세한 오류를 확인해주세요.</small>'; }
+});
+if (typeof Chart === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 차트 라이브러리(Chart.js)가 로드되지 않았습니다.</b><br>vendor/chart.umd.min.js 경로를 확인해주세요.'; }
+}
+if (typeof DATA === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 데이터(data.js)가 로드되지 않았습니다.</b><br>data.js 파일이 같은 폴더에 있는지 확인해주세요.'; }
+} else {
+const fmt = n => Number(n).toLocaleString('ko-KR');
+const order = DATA.terminalOrder;
+const palette = THEME.palette;
+
+// PNC → DPWB(前 PNC) 표기 매핑 (memory/wiki/preferences/터미널-약어-표기.md)
+const TERM_DISPLAY = {
+  'PNC': 'DPWB(前 PNC)',
+  'BPT':'BPT','HJNC':'HJNC','HPNT':'HPNT','PNIT':'PNIT',
+  'BNCT':'BNCT','BCT':'BCT','HBCT':'HBCT','DGT':'DGT'
+};
+
+// 연도 picker — yearlyTerminals 키 사용
+const years = Object.keys(DATA.yearlyTerminals).sort();
+const defaultYear = (DATA.latestReport && DATA.latestReport.year) ? String(DATA.latestReport.year) : years[years.length-1];
+const yearSelect = document.getElementById('yearSelect');
+years.forEach(y => {
+  const opt = document.createElement('option');
+  opt.value = y; opt.textContent = y + '년';
+  if (y === defaultYear) opt.selected = true;
+  yearSelect.appendChild(opt);
+});
+
+// 선택 연도의 monthsAvailable 추정 (월별 total > 0 마지막 인덱스)
+function monthsAvailableOf(year){
+  const m = DATA.yearlyTerminals[year].port.total.monthly;
+  let n = 0;
+  for (let i=0;i<m.length;i++) if (m[i]>0) n = i+1;
+  return n;
+}
+
+// 어댑터: yearlyTerminals → annual 형태로
+function annualOf(year, code){
+  const yt = DATA.yearlyTerminals[year];
+  const node = (code==='port') ? yt.port : yt.terminals[code];
+  if (!node) return null;
+  const fullTs = node.fullTs ? node.fullTs.cumul : 0;
+  const emptyTs = node.emptyTs ? node.emptyTs.cumul : 0;
+  return {
+    total: node.total.cumul,
+    tradeSub: node.tradeSub.cumul,
+    fullSub: node.fullSub.cumul,
+    emptySub: node.emptySub.cumul,
+    fullImp: node.fullImp ? node.fullImp.cumul : 0,
+    fullExp: node.fullExp ? node.fullExp.cumul : 0,
+    fullTs,
+    emptyTs,
+    tsTotal: node.tsTotal ? node.tsTotal.cumul : (fullTs + emptyTs),
+  };
+}
+function monthlyOf(year, code, key){
+  const yt = DATA.yearlyTerminals[year];
+  const node = (code==='port') ? yt.port : yt.terminals[code];
+  if (!node || !node[key]) return new Array(12).fill(0);
+  return node[key].monthly;
+}
+
+let metric = 'total';
+let chartBar, chartDonut, chartBptMix;
+
+function renderAll(){
+  const year = yearSelect.value;
+  const monthsN = monthsAvailableOf(year);
+  const portAnnual = annualOf(year, 'port');
+  const busanTotal = portAnnual.total;
+
+  // 헤더 메타
+  const monthsLabel = monthsN === 12 ? `${year}.01 ~ ${year}.12 누계` : `${year}.01 ~ ${year}.${String(monthsN).padStart(2,'0')} 누계 (YTD)`;
+  document.getElementById('metaLabel').textContent = `단위: TEU · ${monthsLabel}`;
+  document.getElementById('sectionTitle').textContent = `9개 터미널 ${monthsN===12?'연간':'YTD'} 누계 — ${year}년`;
+  document.getElementById('bptMixTitle').textContent = `BPT 화물 구성 (${year} 누계)`;
+  document.getElementById('yearMeta').textContent = `${monthsN}개월 데이터 · 부산항 합계 ${fmt(Math.round(busanTotal))} TEU`;
+
+  // 터미널별 누계
+  const ranked0 = order.map(t => ({name:t, ...annualOf(year, t)})).filter(r=>r.total!=null).sort((a,b)=>b.total-a.total);
+  const bpt = ranked0.find(r=>r.name==='BPT');
+  const top = ranked0[0];
+  const top3 = ranked0.slice(0,3);
+  const top3Sum = top3.reduce((s,r)=>s+r.total,0);
+
+  // KPIs
+  document.getElementById('kpis').innerHTML = [
+    {label:'부산항 총계', value: fmt(Math.round(busanTotal)), sub:`9개 터미널 합계 (${monthsN}개월)`},
+    {label:'BPT 누계', value: fmt(Math.round(bpt.total)), sub:`${(bpt.total/busanTotal*100).toFixed(2)}% · ${ranked0.indexOf(bpt)+1}위`, h:true},
+    {label:'1위 터미널', value: TERM_DISPLAY[top.name]||top.name, sub:`${(top.total/busanTotal*100).toFixed(2)}%`},
+    {label:'상위 3개 누적', value: (top3Sum/busanTotal*100).toFixed(2)+'%', sub: top3.map(r=>TERM_DISPLAY[r.name]||r.name).join(' · ')},
+  ].map(k=>
+    `<div class="kpi ${k.h?'highlight':''}">
+      <div class="label">${k.label}</div>
+      <div class="value num">${k.value}</div>
+      <div class="sub">${k.sub}</div>
+    </div>`).join('');
+
+  // Bar (정렬: 누계 기준 — 메트릭 토글로 갱신할 표와는 별도)
+  if (chartBar) chartBar.destroy();
+  chartBar = new Chart(document.getElementById('chartBar'), {
+    type:'bar',
+    data:{ labels: ranked0.map(r=>TERM_DISPLAY[r.name]||r.name), datasets:[{
+      label:'누계', data: ranked0.map(r=>r.total),
+      backgroundColor: ranked0.map(r=> r.name==='BPT'?THEME.bpt:THEME.primary),
+      borderRadius:4
+    }]},
+    options:{
+      indexAxis:'y',
+      responsive:true, maintainAspectRatio:false,
+      plugins:{ legend:{display:false},
+        tooltip:{callbacks:{label:ctx=>`${fmt(Math.round(ctx.parsed.x))} TEU (${(ctx.parsed.x/busanTotal*100).toFixed(2)}%)`}}
+      },
+      scales:{ x:{ticks:{callback:v=>(v/1e6).toFixed(1)+'M'}} }
+    }
+  });
+
+  // Donut
+  if (chartDonut) chartDonut.destroy();
+  chartDonut = new Chart(document.getElementById('chartDonut'), {
+    type:'doughnut',
+    data:{ labels: ranked0.map(r=>TERM_DISPLAY[r.name]||r.name), datasets:[{
+      data: ranked0.map(r=>r.total),
+      backgroundColor: ranked0.map((r,i)=> r.name==='BPT'?THEME.bpt:palette[i%palette.length])
+    }]},
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      plugins:{
+        legend:{position:'right'},
+        tooltip:{callbacks:{label:ctx=>`${ctx.label}: ${fmt(Math.round(ctx.parsed))} (${(ctx.parsed/busanTotal*100).toFixed(2)}%)`}}
+      }
+    }
+  });
+
+  // BPT mix
+  const bptT = annualOf(year, 'BPT');
+  const bptEmptyTs = bptT.emptyTs;
+  const bptEmptyTrade = bptT.emptySub - bptEmptyTs;
+  if (chartBptMix) chartBptMix.destroy();
+  chartBptMix = new Chart(document.getElementById('chartBptMix'), {
+    type:'bar',
+    data:{ labels:['FULL 수입','FULL 수출','FULL 환적','EMPTY 수출입','EMPTY 환적'],
+      datasets:[{ data:[
+        bptT.fullImp, bptT.fullExp, bptT.fullTs, bptEmptyTrade, bptEmptyTs
+      ], backgroundColor:[THEME.primary,THEME.palette[1],THEME.bpt,THEME.carriers[3],THEME.bpt+"80"], borderRadius:4}]
+    },
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      plugins:{legend:{display:false},
+        tooltip:{callbacks:{label:ctx=>`${fmt(Math.round(ctx.parsed.y))} TEU (${(ctx.parsed.y/bptT.total*100).toFixed(1)}%)`}}}
+    }
+  });
+
+  renderTable();
+}
+
+function renderTable(){
+  const year = yearSelect.value;
+  const monthsN = monthsAvailableOf(year);
+  const busanTotal = annualOf(year, 'port').total;
+  const ranked = order.map(t=>({name:t, ...annualOf(year,t)})).filter(r=>r.total!=null).sort((a,b)=>b[metric]-a[metric]);
+  const tbody = document.querySelector('#tableCum tbody');
+  tbody.innerHTML = ranked.map((r,i) => {
+    const cls = r.name==='BPT'?'bpt-row':'';
+    return `<tr class="${cls}">
+      <td class="num">${i+1}</td>
+      <td>${TERM_DISPLAY[r.name]||r.name}${r.name==='BPT'?' <span class="badge bpt">자사</span>':''}</td>
+      <td class="num">${fmt(Math.round(r.total))}</td>
+      <td class="num">${fmt(Math.round(r.tradeSub))}</td>
+      <td class="num">${fmt(Math.round(r.tsTotal))}</td>
+      <td class="num">${fmt(Math.round(r.fullSub))}</td>
+      <td class="num">${fmt(Math.round(r.emptySub))}</td>
+      <td class="num">${(r.total/busanTotal*100).toFixed(2)}%</td>
+      <td class="num">${fmt(Math.round(r.total/monthsN))}</td>
+    </tr>`;
+  }).join('') + `<tr class="total-row">
+    <td></td><td>부산항 합계</td>
+    <td class="num">${fmt(Math.round(busanTotal))}</td>
+    <td class="num">${fmt(Math.round(annualOf(year,'port').tradeSub))}</td>
+    <td class="num">${fmt(Math.round(annualOf(year,'port').tsTotal))}</td>
+    <td class="num">${fmt(Math.round(annualOf(year,'port').fullSub))}</td>
+    <td class="num">${fmt(Math.round(annualOf(year,'port').emptySub))}</td>
+    <td class="num">100.00%</td>
+    <td class="num">${fmt(Math.round(busanTotal/monthsN))}</td>
+  </tr>`;
+}
+
+// Bindings
+yearSelect.addEventListener('change', renderAll);
+document.querySelectorAll('.toggle[data-metric]').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.toggle[data-metric]').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+    metric = b.dataset.metric;
+    renderTable();
+  };
+});
+
+renderAll();
+}
+</script>
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+</body>
+</html>

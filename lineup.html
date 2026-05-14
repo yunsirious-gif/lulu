@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- auto-deploy 테스트 마커: 2026-05-14 -->
+<title>선대 현황 — BPT</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/xlsx.mini.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+<style>
+.lineup-empty {
+  padding: 40px 24px; text-align: center; color: var(--muted);
+  background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 10px;
+}
+.lineup-empty .emoji { font-size: 42px; display:block; margin-bottom: 10px; }
+.lineup-note {
+  margin-top: 14px; padding: 12px 16px;
+  background: #ecfeff; border: 1px solid #a5f3fc; border-radius: 8px;
+  font-size: 13px; color: #155e75;
+}
+.lineup-section-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.lineup-section-title .badge {
+  display:inline-block; font-size:11px; padding:2px 8px; border-radius:4px;
+  background:#06b6d4; color:#fff; font-weight:600;
+}
+.lineup-section-title .download-btn {
+  margin-left:auto; font-size:12px; padding:4px 10px;
+  background:#fff; border:1px solid #06b6d4; color:#06b6d4; border-radius:4px;
+  text-decoration:none; cursor:pointer;
+}
+.lineup-section-title .download-btn:hover { background:#06b6d4; color:#fff; }
+.lineup-section-title .src-meta {
+  font-size:11px; color:var(--muted); margin-left:6px;
+}
+
+/* 탭 */
+.lineup-tabs { display:flex; gap:4px; margin: 8px 0 0; border-bottom:2px solid #e5e7eb; }
+.lineup-tab {
+  padding: 8px 14px; font-size:13px; font-weight:600;
+  background:transparent; border:none; cursor:pointer; color:#64748b;
+  border-bottom:2px solid transparent; margin-bottom:-2px;
+}
+.lineup-tab.active { color:#06b6d4; border-bottom-color:#06b6d4; }
+.lineup-pane { display:none; padding-top:10px; }
+.lineup-pane.active { display:block; }
+
+/* xlsx → html 표 공통 스타일 */
+.xlsx-out { overflow:auto; max-height: 75vh; border:1px solid #e5e7eb; border-radius:6px; }
+.xlsx-out table {
+  border-collapse: collapse; font-size: 12px;
+  font-family: inherit;
+}
+.xlsx-out th, .xlsx-out td {
+  border: 1px solid #d1d5db; padding: 4px 8px;
+  white-space: nowrap; min-width: 40px;
+  vertical-align: middle;
+}
+.xlsx-out tr:first-child td, .xlsx-out tr:nth-child(2) td {
+  background:#f1f5f9; font-weight:600;
+}
+
+/* 선대 표(① 섹션) — 컬럼 적어서 깔끔히 */
+.svc-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.svc-table th, .svc-table td { border: 1px solid #d1d5db; padding: 6px 10px; }
+.svc-table th { background: #f1f5f9; text-align: center; font-weight: 700; position:sticky; top:0; }
+.svc-table td { vertical-align: middle; }
+.svc-scroll { overflow:auto; max-height: 70vh; border:1px solid #e5e7eb; border-radius:6px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>선대 현황 — BPT</h1>
+  <div class="meta" id="metaLabel">신선대감만터미널 · 부두별 선사 윈도우 + 모선 운항 현황</div>
+</header>
+<nav class="nav"><!-- nav.js가 자동 교체 --></nav>
+<main>
+  <div id="errBanner"></div>
+
+  <div class="lineup-note">
+    <b>📌 선대(船隊) 현황이란?</b><br>
+    신선대·감만 두 부두의 <b>선사별 서비스 윈도우(접안 시간표)</b> + <b>주간 입항 예정 모선</b> + <b>LANE 추가·폐쇄 기록</b>을 한 화면에 모아 봅니다.
+    레인 변경·신규 서비스 유치·노선 폐쇄가 영업·운영 의사결정에 직접 영향을 주므로 별도 페이지로 관리합니다.
+  </div>
+
+  <!-- ① BPT 선대(서비스) 상세 현황 -->
+  <div class="card" style="margin-top:16px">
+    <h3 class="lineup-section-title">
+      ① BPT 선대(서비스) 상세 현황 <span class="badge">레인 관리</span>
+      <span class="src-meta" id="serviceSrcMeta"></span>
+      <a href="#" class="download-btn" id="serviceDownload" hidden>⬇ 엑셀 원본</a>
+    </h3>
+    <div id="serviceTabsRoot">
+      <div class="lineup-empty">
+        <span class="emoji">📭</span>
+        아직 <b>BPT 선대현황 엑셀</b>이 업로드되지 않았습니다.<br>
+        <small>관리자 사이드패널 → ⛴ 선대 현황 파일 관리 → 1️⃣ BPT 선대현황 슬롯에 업로드</small>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② BPT WINDOWS (신선대 / 감만) -->
+  <div class="card" style="margin-top:16px">
+    <h3 class="lineup-section-title">
+      ② BPT WINDOWS — 신선대 / 감만 <span class="badge">월 단위</span>
+      <span class="src-meta" id="windowsSrcMeta"></span>
+      <a href="#" class="download-btn" id="windowsDownload" hidden>⬇ 엑셀 원본</a>
+    </h3>
+    <div id="windowsTabsRoot">
+      <div class="lineup-empty">
+        <span class="emoji">⚓</span>
+        아직 <b>BPT WINDOWS 엑셀</b>이 업로드되지 않았습니다.<br>
+        <small>관리자 사이드패널 → ⛴ 선대 현황 파일 관리 → 2️⃣ BPT WINDOWS 슬롯에 업로드</small>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ LANE 추가·폐쇄 기록 -->
+  <div class="card" style="margin-top:16px">
+    <h3 class="lineup-section-title">③ LANE 추가·폐쇄 기록 <span class="badge">변경 이력</span></h3>
+    <div id="laneChangeBox">
+      <div class="lineup-empty">
+        <span class="emoji">📝</span>
+        레인 변경 기록 없음 — 변경 발생 시 admin 페이지에서 추가
+      </div>
+    </div>
+  </div>
+
+  <div class="note" style="margin-top:14px">
+    ※ 이 페이지는 admin 페이지에서 엑셀이 업로드되면 자동 반영됩니다. 새로고침 한 번 누르시면 됩니다.<br>
+    ※ 원본 엑셀은 표 우상단의 <b>⬇ 엑셀 원본</b> 버튼으로 다운로드할 수 있습니다.
+  </div>
+</main>
+
+<footer class="footer">
+  자료: 신선대감만터미널 영업팀 / workmate
+</footer>
+
+<script src="capture.js"></script>
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+<script>
+// ===== Supabase Storage에서 두 xlsx를 받아 SheetJS로 표 렌더링 =====
+const LINEUP_BUCKET = 'lineup-files';
+const SERVICE_PATH = 'BPT_선대현황.xlsx';
+const WINDOWS_PATH = 'BPT_WINDOWS.xlsx';
+
+(async function loadLineup(){
+  await Promise.allSettled([
+    loadServiceFile(),
+    loadWindowsFile(),
+  ]);
+})();
+
+// ① 선대현황 — 신선대·감만 시트 → 탭으로 표시 (단순한 표)
+async function loadServiceFile(){
+  try {
+    const blob = await downloadFile(SERVICE_PATH);
+    if (!blob) return;
+    const buf = await blob.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array' });
+    const sheets = ['신선대', '감만'].filter(n => wb.Sheets[n]);
+    if (!sheets.length){
+      showError('serviceTabsRoot', '엑셀에 "신선대" 또는 "감만" 시트가 없습니다. 시트명을 확인해주세요.');
+      return;
+    }
+    setupTabs('serviceTabsRoot', sheets, name => renderServiceSheet(wb.Sheets[name]));
+    enableDownload('serviceDownload', SERVICE_PATH, 'BPT_선대현황.xlsx');
+    setSrcMeta('serviceSrcMeta', SERVICE_PATH);
+  } catch (e){
+    console.warn('[lineup] 선대현황 로드 실패:', e);
+    showError('serviceTabsRoot', `로드 실패: ${e.message || e}`);
+  }
+}
+
+// ② WINDOWS — 신선대·감만 시트 → 탭으로 표시 (셀 병합 보존, 가로 스크롤)
+async function loadWindowsFile(){
+  try {
+    const blob = await downloadFile(WINDOWS_PATH);
+    if (!blob) return;
+    const buf = await blob.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array' });
+    const sheets = ['신선대', '감만'].filter(n => wb.Sheets[n]);
+    if (!sheets.length){
+      showError('windowsTabsRoot', '엑셀에 "신선대" 또는 "감만" 시트가 없습니다. 시트명을 확인해주세요.');
+      return;
+    }
+    setupTabs('windowsTabsRoot', sheets, name => renderWindowsSheet(wb.Sheets[name]));
+    enableDownload('windowsDownload', WINDOWS_PATH, 'BPT_WINDOWS.xlsx');
+    setSrcMeta('windowsSrcMeta', WINDOWS_PATH);
+  } catch (e){
+    console.warn('[lineup] WINDOWS 로드 실패:', e);
+    showError('windowsTabsRoot', `로드 실패: ${e.message || e}`);
+  }
+}
+
+// Storage에서 파일 다운로드 — 없으면 null (조용히 빈 상태 유지)
+async function downloadFile(path){
+  const { data, error } = await sb.storage.from(LINEUP_BUCKET).download(path);
+  if (error){
+    if ((error.message || '').toLowerCase().includes('not found') || error.statusCode === '404' || error.status === 404){
+      return null;
+    }
+    throw error;
+  }
+  return data;
+}
+
+// 탭 UI 생성 + 첫 탭 선택
+function setupTabs(rootId, names, renderer){
+  const root = document.getElementById(rootId);
+  if (!root) return;
+  const tabsHtml = `<div class="lineup-tabs">${
+    names.map((n,i) => `<button class="lineup-tab ${i===0?'active':''}" data-idx="${i}">${escapeHtml(n)}</button>`).join('')
+  }</div>` + names.map((n,i) => `<div class="lineup-pane ${i===0?'active':''}" data-idx="${i}"></div>`).join('');
+  root.innerHTML = tabsHtml;
+  // 모든 pane을 한 번에 렌더 (큰 파일은 첫 탭만 렌더 후 lazy로 바꿀 수 있음)
+  names.forEach((n, i) => {
+    const pane = root.querySelector(`.lineup-pane[data-idx="${i}"]`);
+    pane.innerHTML = renderer(n);
+  });
+  root.querySelectorAll('.lineup-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      root.querySelectorAll('.lineup-tab').forEach(b => b.classList.remove('active'));
+      root.querySelectorAll('.lineup-pane').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      root.querySelector(`.lineup-pane[data-idx="${btn.dataset.idx}"]`).classList.add('active');
+    });
+  });
+}
+
+// ① 선대현황 시트 렌더 — 깔끔한 표 (앞쪽 빈 컬럼 제거 + Zone~PORT ROTATION만)
+function renderServiceSheet(ws){
+  const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+  // 빈 행 제거
+  const rows = aoa.filter(r => r.some(c => c !== '' && c != null));
+  if (!rows.length) return '<div class="lineup-empty"><span class="emoji">📭</span>시트가 비어있습니다.</div>';
+  // 좌측 빈 컬럼 모두 제거
+  let leftPad = 0;
+  while (leftPad < rows[0].length && rows.every(r => (r[leftPad] === '' || r[leftPad] == null))) leftPad++;
+  // 우측 빈 컬럼 제거 (모든 행이 비어있는 컬럼)
+  let maxCol = 0;
+  rows.forEach(r => { for (let c = r.length - 1; c >= 0; c--){ if (r[c] !== '' && r[c] != null){ if (c > maxCol) maxCol = c; break; } } });
+  const trimmed = rows.map(r => r.slice(leftPad, maxCol + 1));
+  // HTML 표 (병합은 단순화 — 시각적 헤더만 빼기 위해 sheet_to_html 대신 직접 그림)
+  const tbody = trimmed.map((r, i) => {
+    const tag = (i === 0 || (typeof r[0] === 'string' && r[0].startsWith('○'))) ? 'th' : 'td';
+    return `<tr>${r.map(v => `<${tag}>${v == null ? '' : escapeHtml(String(v))}</${tag}>`).join('')}</tr>`;
+  }).join('');
+  return `<div class="svc-scroll"><table class="svc-table"><tbody>${tbody}</tbody></table></div>`;
+}
+
+// ② WINDOWS 시트 렌더 — sheet_to_html로 셀 병합 보존
+function renderWindowsSheet(ws){
+  // sheet_to_html은 !merges와 !ref를 보고 병합·범위를 유지해줌
+  const html = XLSX.utils.sheet_to_html(ws, { editable: false, header: '', footer: '' });
+  // sheet_to_html은 <html><body><table>...로 감싸서 줌 — table만 추출
+  const m = html.match(/<table[\s\S]*<\/table>/);
+  const inner = m ? m[0] : html;
+  return `<div class="xlsx-out">${inner}</div>`;
+}
+
+function showError(rootId, msg){
+  const root = document.getElementById(rootId);
+  if (!root) return;
+  root.innerHTML = `<div class="lineup-empty"><span class="emoji">⚠️</span>${escapeHtml(msg)}</div>`;
+}
+
+// 다운로드 버튼 활성화 — Storage 서명 URL 발급 후 a.href로 연결
+async function enableDownload(btnId, path, filename){
+  const btn = document.getElementById(btnId);
+  if (!btn) return;
+  try {
+    const { data, error } = await sb.storage.from(LINEUP_BUCKET).createSignedUrl(path, 60 * 5);
+    if (error || !data) return;
+    btn.href = data.signedUrl;
+    btn.download = filename;
+    btn.hidden = false;
+  } catch (e){ /* 다운로드 버튼만 안 보일 뿐 — 무시 */ }
+}
+
+// 파일 갱신 시각 메타 표시
+async function setSrcMeta(spanId, path){
+  const span = document.getElementById(spanId);
+  if (!span) return;
+  try {
+    const { data } = await sb.storage.from(LINEUP_BUCKET).list('', { limit: 100 });
+    const f = (data || []).find(x => x.name === path);
+    if (f){
+      const t = (f.updated_at || f.created_at || '').slice(0, 16).replace('T', ' ');
+      span.textContent = `· 마지막 갱신 ${t}`;
+    }
+  } catch (e){ /* 무시 */ }
+}
+
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+</script>
+</body>
+</html>

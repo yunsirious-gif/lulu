@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>서비스별 보기 — 부산항 물량 대시보드</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>서비스별 보기 — 부산항 컨테이너 터미널 물량</h1>
+  <div class="meta" id="metaLabel">단위: TEU · 월별 데이터 · 9개 터미널별 서비스(노선) 단위</div>
+</header>
+<nav class="nav">
+  <a href="index.html" class="nav-home">↩ 메인</a>
+  <a href="port.html">홈</a>
+  <a href="monthly.html">월별 보기</a>
+  <a href="carrier.html">선사별 보기</a>
+  <a href="service.html" class="active">서비스별 보기</a>
+</nav>
+<main>
+  <div id="errBanner"></div>
+
+  <div class="year-picker">
+    <label for="yearSelect">연도</label>
+    <select id="yearSelect"></select>
+    <span id="yearMeta" class="year-meta"></span>
+  </div>
+
+  <div class="month-selector">
+    <h2 style="margin:0">월 선택 <small style="font-weight:400;font-size:12px;color:#64748b">— 중복 선택 가능</small></h2>
+    <div class="month-bulk">
+      <button class="toggle" id="btnMonAll" type="button">전체</button>
+      <button class="toggle" id="btnMonClear" type="button">초기화</button>
+      <span id="monSummary" class="year-meta"></span>
+    </div>
+  </div>
+  <div class="month-tabs" id="monthTabs"></div>
+
+  <div class="controls">
+    <label>터미널:</label>
+    <button class="toggle active" data-scope="BPT">BPT (자사)</button>
+    <button class="toggle" data-scope="HBCT">HBCT</button>
+    <button class="toggle" data-scope="PNC">DPWB(前 PNC)</button>
+    <button class="toggle" data-scope="PNIT">PNIT</button>
+    <button class="toggle" data-scope="HJNC">HJNC</button>
+    <button class="toggle" data-scope="HPNT">HPNT</button>
+    <button class="toggle" data-scope="BNCT">BNCT</button>
+    <button class="toggle" data-scope="BCT">BCT</button>
+    <button class="toggle" data-scope="DGT">DGT</button>
+  </div>
+
+  <div id="noDataBanner" style="display:none;background:#fef3c7;border:1px solid #f59e0b;border-radius:6px;padding:14px 18px;margin:12px 0;color:#78350f;font-size:14px;line-height:1.6"></div>
+
+  <div class="kpi-grid" id="kpis"></div>
+
+  <div class="card">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+      <h3 id="topNTitle" style="margin:0">상위 10개 서비스 누계 (TEU)</h3>
+      <label for="topNSelect" style="font-size:12.5px;color:#64748b">표시 개수</label>
+      <select id="topNSelect" style="padding:4px 8px;font-size:13px">
+        <option value="5">상위 5개</option>
+        <option value="10" selected>상위 10개</option>
+        <option value="15">상위 15개</option>
+        <option value="20">상위 20개</option>
+        <option value="0">전체</option>
+      </select>
+    </div>
+    <div class="chart-box tall"><canvas id="chartTopN"></canvas></div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+      <h3 style="margin:0">서비스별 월별 표 (전체)</h3>
+      <small style="color:#64748b;font-size:12px">행 클릭 = 추이 차트에 추가/제거</small>
+      <span style="flex:1"></span>
+      <button id="btnTop5" class="toggle" type="button">상위 5</button>
+      <button id="btnTop10" class="toggle" type="button">상위 10</button>
+      <button id="btnSelectAll" class="toggle" type="button">전체</button>
+      <button id="btnClear" class="toggle" type="button">해제</button>
+    </div>
+    <div style="overflow-x:auto;max-height:500px">
+      <table id="tableService">
+        <thead>
+          <tr id="tableHead"></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 id="trendTitle">선택 서비스 월별 추이</h3>
+    <div class="chart-box tall"><canvas id="chartServiceTrend"></canvas></div>
+    <div id="trendEmpty" class="note" style="display:none;text-align:center;padding:24px;color:#94a3b8">표에서 서비스 행을 클릭하면 추이가 표시됩니다.</div>
+  </div>
+
+  <div class="note">
+    출처 = 각 연도 'Busan Port_Volume by Service' 시트(터미널별). 서비스명·Alliance·Zone은 원본 그대로. 2024년 by Service 데이터는 없어 2025·2026만 지원. 2026 합계가 by Line 대비 1~5% 작은 경우는 진행 중 월 자료 차이.
+  </div>
+</main>
+<footer class="footer">workmate · 부산항 물량 대시보드 (서비스별: 9개 터미널 × 2025~2026)</footer>
+<script src="data.js"></script>
+<script>
+window.addEventListener('error', e => {
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 페이지 렌더링 중 오류가 발생했습니다.</b><br>' + (e.message||''); }
+});
+if (typeof Chart === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ Chart.js 로드 실패</b>'; }
+}
+if (typeof DATA === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 데이터(data.js) 로드 실패</b>'; }
+} else if (typeof DATA.yearlyServices === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 서비스별 데이터(yearlyServices) 없음</b>'; }
+} else {
+applyCachedDashboardData();
+fetchDashboardDataIfNeeded();
+
+const fmt = n => Number(n).toLocaleString('ko-KR');
+
+const SCOPE_LABEL = {
+  BPT:'BPT (자사)',
+  PNC:'DPWB(前 PNC)', PNIT:'PNIT', HJNC:'HJNC', HPNT:'HPNT',
+  BNCT:'BNCT', BCT:'BCT', HBCT:'HBCT', DGT:'DGT'
+};
+
+let scope = 'BPT';
+let chartTop, chartTrend;
+let selectedTrend = new Set();
+let lastServicesRef = null;
+let lastMonthLabels = null;
+let lastTrendLabels = null;
+let selectedMonths = new Set();
+
+function sortedMonths(){ return [...selectedMonths].sort((a,b)=>a-b); }
+function monLabel(){
+  const arr = sortedMonths();
+  if (arr.length === 0) return '미선택';
+  if (arr.length === 1) return `${arr[0]+1}월`;
+  const cont = arr.every((v,i,a)=>i===0||v===a[i-1]+1);
+  if (cont) return `${arr[0]+1}~${arr[arr.length-1]+1}월`;
+  return arr.map(i=>`${i+1}월`).join('·');
+}
+function sumOverSelected(monthlyArr){
+  let s = 0;
+  selectedMonths.forEach(i => { s += (monthlyArr[i] || 0); });
+  return s;
+}
+
+// 연도 picker
+const years = Object.keys(DATA.yearlyServices).sort();
+const defaultYear = (DATA.latestReport && DATA.latestReport.year && DATA.yearlyServices[String(DATA.latestReport.year)])
+  ? String(DATA.latestReport.year) : years[years.length-1];
+const yearSelect = document.getElementById('yearSelect');
+years.forEach(y => {
+  const opt = document.createElement('option');
+  opt.value = y; opt.textContent = y + '년';
+  if (y === defaultYear) opt.selected = true;
+  yearSelect.appendChild(opt);
+});
+
+function monthsAvailableOf(year){
+  const yt = DATA.yearlyTerminals[year];
+  if (!yt) return 12;
+  const m = yt.port.total.monthly;
+  let n = 0;
+  for (let i=0;i<m.length;i++) if (m[i]>0) n = i+1;
+  return n;
+}
+
+const monthTabsBox = document.getElementById('monthTabs');
+function rebuildMonthTabs(){
+  const monthsN = monthsAvailableOf(yearSelect.value);
+  [...selectedMonths].forEach(i => { if (i >= monthsN) selectedMonths.delete(i); });
+  if (selectedMonths.size === 0){
+    for (let i=0;i<monthsN;i++) selectedMonths.add(i);
+  }
+  monthTabsBox.innerHTML = '';
+  DATA.months.forEach((m,i) => {
+    const b = document.createElement('button');
+    b.textContent = m;
+    b.className = 'toggle' + (selectedMonths.has(i)?' active':'');
+    if (i >= monthsN){
+      b.disabled = true;
+      b.style.opacity = '0.35';
+      b.style.cursor = 'not-allowed';
+    } else {
+      b.onclick = () => {
+        if (selectedMonths.has(i)) selectedMonths.delete(i);
+        else selectedMonths.add(i);
+        if (selectedMonths.size === 0) selectedMonths.add(i);
+        refreshMonthTabs();
+        updateAll();
+      };
+    }
+    monthTabsBox.appendChild(b);
+  });
+}
+function refreshMonthTabs(){
+  [...monthTabsBox.children].forEach((b,i) => {
+    if (!b.disabled) b.classList.toggle('active', selectedMonths.has(i));
+  });
+}
+document.getElementById('btnMonAll').onclick = () => {
+  const n = monthsAvailableOf(yearSelect.value);
+  selectedMonths = new Set();
+  for (let i=0;i<n;i++) selectedMonths.add(i);
+  refreshMonthTabs(); updateAll();
+};
+document.getElementById('btnMonClear').onclick = () => {
+  selectedMonths = new Set([0]);
+  refreshMonthTabs(); updateAll();
+};
+
+function getServices(){
+  const year = yearSelect.value;
+  const ys = DATA.yearlyServices && DATA.yearlyServices[year];
+  if (!ys) return null;
+  return ys[scope] || null;
+}
+function getScopeTotal(){
+  const year = yearSelect.value;
+  const yt = DATA.yearlyTerminals[year];
+  if (!yt || !yt.terminals[scope]) return 0;
+  return sumOverSelected(yt.terminals[scope].total.monthly);
+}
+
+const palette = THEME.carriers;
+
+// 가로 막대 끝 라벨
+const barEndLabel = {
+  id: 'barEndLabel',
+  afterDatasetsDraw(chart, args, opts){
+    if (!opts || !opts.enabled) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    chart.data.datasets.forEach((ds, dsi)=>{
+      const meta = chart.getDatasetMeta(dsi);
+      if (meta.hidden) return;
+      meta.data.forEach((bar, i)=>{
+        const v = ds.data[i];
+        if (v == null || v === 0) return;
+        const text = opts.format ? opts.format(v, ds, i, chart) : String(v);
+        if (!text) return;
+        const props = bar.getProps(['x','y'], true);
+        ctx.font = opts.font || 'bold 11px system-ui, "Pretendard", sans-serif';
+        ctx.fillStyle = opts.color || '#0f172a';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, props.x + 6, props.y);
+      });
+    });
+    ctx.restore();
+  }
+};
+Chart.register(barEndLabel);
+
+function showNoData(reason){
+  const b = document.getElementById('noDataBanner');
+  b.style.display = 'block';
+  b.innerHTML = reason;
+  document.getElementById('kpis').innerHTML = '';
+  document.querySelector('#tableService tbody').innerHTML = '';
+  document.getElementById('tableHead').innerHTML = '';
+  if (chartTop) chartTop.destroy();
+  if (chartTrend) chartTrend.destroy();
+  chartTop = chartTrend = null;
+}
+
+function updateAll(){
+  const year = yearSelect.value;
+  const monthsN = monthsAvailableOf(year);
+  const sel = sortedMonths();
+  const selLabel = monLabel();
+  const monthLabels = sel.map(i => DATA.months[i]);
+
+  document.getElementById('metaLabel').textContent = `단위: TEU · ${year}년 ${selLabel} (가용 ${monthsN}개월 · 선택 ${sel.length}개월)`;
+  document.getElementById('yearMeta').textContent = `${year}년 ${monthsN}개월 데이터`;
+  document.getElementById('monSummary').textContent = `${sel.length}개월 선택 · ${selLabel}`;
+
+  const raw = getServices();
+  if (!raw){
+    showNoData(`<b>⚠ 데이터 없음</b><br>${SCOPE_LABEL[scope]} × ${year}년 서비스별 데이터를 찾을 수 없습니다.<br><small>서비스별은 2025·2026만 지원합니다.</small>`);
+    return;
+  }
+  document.getElementById('noDataBanner').style.display = 'none';
+
+  const services = raw.map(s => ({
+    name: s.name,
+    alliance: s.alliance || '',
+    zone: s.zone || '',
+    selTotal: sumOverSelected(s.monthly),
+    selMonthly: sel.map(i => s.monthly[i] || 0),
+    yearMonthly: s.monthly.slice(0, monthsN),
+  })).filter(s => s.selTotal > 0).sort((a,b) => b.selTotal - a.selTotal);
+
+  const total = getScopeTotal();
+  if (services.length === 0 || total === 0){
+    showNoData(`<b>⚠ 데이터 없음</b><br>${SCOPE_LABEL[scope]} × ${year}년 ${selLabel}에 표시할 서비스가 없습니다.`);
+    return;
+  }
+
+  const topNSel = document.getElementById('topNSelect');
+  let topN = parseInt(topNSel.value, 10);
+  if (topN === 0 || isNaN(topN)) topN = services.length;
+  topN = Math.min(topN, services.length);
+  const topList = services.slice(0, topN);
+  const sumTop3 = services.slice(0,3).reduce((s,c)=>s+c.selTotal,0);
+  const sumTop5 = services.slice(0,5).reduce((s,c)=>s+c.selTotal,0);
+  const sumTop10 = services.slice(0,10).reduce((s,c)=>s+c.selTotal,0);
+  const top1 = services[0];
+  document.getElementById('topNTitle').textContent = topN === services.length
+    ? `전체 ${services.length}개 서비스 누계 (${selLabel}, TEU)`
+    : `상위 ${topN}개 서비스 누계 (${selLabel}, TEU)`;
+
+  document.getElementById('kpis').innerHTML = [
+    {label:'기준', value: SCOPE_LABEL[scope], sub:`${year}년 ${selLabel} · ${services.length}개 서비스`},
+    {label:'1위 서비스', value: top1.name, sub:`${fmt(Math.round(top1.selTotal))} TEU · ${(top1.selTotal/total*100).toFixed(2)}%`, h:true},
+    {label:'상위 3개 누적', value: (sumTop3/total*100).toFixed(2)+'%', sub: services.slice(0,3).map(c=>c.name).join(' · ')},
+    {label:'상위 5개 누적', value: (sumTop5/total*100).toFixed(2)+'%'},
+    {label:'상위 10개 누적', value: (sumTop10/total*100).toFixed(2)+'%'},
+  ].map(k=>
+    `<div class="kpi ${k.h?'highlight':''}">
+      <div class="label">${k.label}</div>
+      <div class="value num">${k.value}</div>
+      <div class="sub">${k.sub||''}</div>
+    </div>`).join('');
+
+  if (chartTop) chartTop.destroy();
+  chartTop = new Chart(document.getElementById('chartTopN'), {
+    type:'bar',
+    data:{ labels: topList.map(c=>c.name), datasets:[{
+      label:'누계', data: topList.map(c=>c.selTotal),
+      backgroundColor: topList.map((c,i)=>palette[i%palette.length]),
+      borderRadius:4
+    }]},
+    options:{
+      indexAxis:'y',
+      responsive:true, maintainAspectRatio:false,
+      layout:{ padding:{ right: 110 } },
+      plugins:{ legend:{display:false},
+        tooltip:{callbacks:{label:ctx=>{
+          const c = topList[ctx.dataIndex];
+          return `${fmt(Math.round(c.selTotal))} TEU (${(c.selTotal/total*100).toFixed(2)}%)`;
+        }}},
+        barEndLabel:{
+          enabled: true,
+          format: (v) => {
+            if (!v || total<=0) return '';
+            const k = v>=1e6 ? `${(v/1e6).toFixed(2)}M` : `${fmt(Math.round(v/1000))}K`;
+            return `${k} (${(v/total*100).toFixed(1)}%)`;
+          },
+        }
+      },
+      scales:{ x:{ticks:{callback:v=>(v>=1e6?(v/1e6).toFixed(1)+'M':(v/1e3).toFixed(0)+'K')}} }
+    }
+  });
+
+  // 표
+  lastServicesRef = services;
+  lastMonthLabels = monthLabels;
+  lastTrendLabels = DATA.months.slice(0, monthsN);
+  selectedTrend = new Set([...selectedTrend].filter(i => i < services.length));
+  if (selectedTrend.size === 0 && services.length > 0) selectedTrend.add(0);
+
+  document.getElementById('trendTitle').textContent = `선택 서비스 월별 추이 — ${SCOPE_LABEL[scope]} (${year}년)`;
+
+  const tableHead = document.getElementById('tableHead');
+  tableHead.innerHTML = `<th>순위</th><th>Alliance</th><th>Service</th><th>Zone</th>` +
+    monthLabels.map(m=>`<th>${m}</th>`).join('') +
+    `<th>누계</th><th>비중</th>`;
+
+  function renderTable(){
+    const tbody = document.querySelector('#tableService tbody');
+    tbody.innerHTML = services.map((c,i) => {
+      const cells = c.selMonthly.map(v=>`<td class="num">${v?fmt(Math.round(v)):'-'}</td>`).join('');
+      const active = selectedTrend.has(i) ? ' carrier-row-active' : '';
+      return `<tr class="carrier-row${active}" data-idx="${i}" style="cursor:pointer">
+        <td class="num">${i+1}</td>
+        <td>${c.alliance || '-'}</td>
+        <td>${c.name}</td>
+        <td>${c.zone || '-'}</td>
+        ${cells}
+        <td class="num"><b>${fmt(Math.round(c.selTotal))}</b></td>
+        <td class="num">${(c.selTotal/total*100).toFixed(2)}%</td>
+      </tr>`;
+    }).join('');
+    tbody.querySelectorAll('tr.carrier-row').forEach(tr => {
+      tr.addEventListener('click', () => {
+        const idx = parseInt(tr.dataset.idx, 10);
+        if (selectedTrend.has(idx)) selectedTrend.delete(idx);
+        else selectedTrend.add(idx);
+        renderTable();
+        updateTrend();
+      });
+    });
+  }
+  renderTable();
+  updateTrend();
+
+  document.getElementById('btnTop5').onclick = () => {
+    selectedTrend = new Set(); for (let i=0;i<Math.min(5,services.length);i++) selectedTrend.add(i);
+    renderTable(); updateTrend();
+  };
+  document.getElementById('btnTop10').onclick = () => {
+    selectedTrend = new Set(); for (let i=0;i<Math.min(10,services.length);i++) selectedTrend.add(i);
+    renderTable(); updateTrend();
+  };
+  document.getElementById('btnSelectAll').onclick = () => {
+    selectedTrend = new Set(); for (let i=0;i<services.length;i++) selectedTrend.add(i);
+    renderTable(); updateTrend();
+  };
+  document.getElementById('btnClear').onclick = () => {
+    selectedTrend = new Set();
+    renderTable(); updateTrend();
+  };
+}
+
+function updateTrend(){
+  const services = lastServicesRef;
+  const trendLabels = lastTrendLabels;
+  if (!services || !trendLabels) return;
+  const canvas = document.getElementById('chartServiceTrend');
+  const empty = document.getElementById('trendEmpty');
+  if (selectedTrend.size === 0){
+    if (chartTrend) chartTrend.destroy();
+    chartTrend = null;
+    canvas.style.display = 'none';
+    empty.style.display = 'block';
+    return;
+  }
+  canvas.style.display = '';
+  empty.style.display = 'none';
+  const indices = [...selectedTrend].sort((a,b)=>a-b);
+  const datasets = indices.map((i,k) => ({
+    label: services[i].name,
+    data: services[i].yearMonthly,
+    borderColor: palette[k%palette.length],
+    backgroundColor: 'transparent',
+    borderWidth: 2,
+    tension: 0.2,
+    pointRadius: 3,
+  }));
+  if (chartTrend) chartTrend.destroy();
+  chartTrend = new Chart(canvas, {
+    type:'line',
+    data:{ labels: trendLabels, datasets },
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index', intersect:false},
+      plugins:{
+        tooltip:{callbacks:{label:ctx=>`${ctx.dataset.label}: ${fmt(Math.round(ctx.parsed.y))}`}}
+      },
+      scales:{ y:{ticks:{callback:v=>(v>=1e6?(v/1e6).toFixed(1)+'M':(v/1e3).toFixed(0)+'K')}} }
+    }
+  });
+}
+
+document.querySelectorAll('.toggle[data-scope]').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.toggle[data-scope]').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+    scope = b.dataset.scope;
+    selectedTrend = new Set();
+    updateAll();
+  };
+});
+yearSelect.addEventListener('change', () => {
+  selectedTrend = new Set();
+  selectedMonths = new Set();
+  rebuildMonthTabs();
+  updateAll();
+});
+document.getElementById('topNSelect').addEventListener('change', updateAll);
+
+rebuildMonthTabs();
+updateAll();
+}
+</script>
+<script src="capture.js"></script>
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+</body>
+</html>

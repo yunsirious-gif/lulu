@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>월별 보기 — 부산항 물량 대시보드</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>월별 보기 — 부산항 컨테이너 터미널 물량</h1>
+  <div class="meta" id="metaLabel">단위: TEU</div>
+</header>
+<nav class="nav">
+  <a href="index.html" class="nav-home">↩ 메인</a>
+  <a href="port.html">홈</a>
+  <a href="monthly.html" class="active">월별 보기</a>
+  <a href="carrier.html">선사별 보기</a>
+  <a href="service.html">서비스별 보기</a>
+</nav>
+<main>
+  <div id="errBanner"></div>
+
+  <div class="year-picker">
+    <label for="yearSelect">연도</label>
+    <select id="yearSelect"></select>
+    <span id="yearMeta" class="year-meta"></span>
+  </div>
+
+  <div class="month-selector">
+    <h2 style="margin:0">월 선택 <small style="font-weight:400;font-size:12px;color:#64748b">— 중복 선택 가능</small></h2>
+    <div class="month-bulk">
+      <button class="toggle" id="btnSelAll" type="button">전체</button>
+      <button class="toggle" id="btnSelClear" type="button">초기화</button>
+      <span id="selSummary" class="year-meta"></span>
+    </div>
+  </div>
+  <div class="month-tabs" id="monthTabs"></div>
+
+  <div class="controls">
+    <label>화물 구분:</label>
+    <button class="toggle active" data-metric="total">총계</button>
+    <button class="toggle" data-metric="fullSub">FULL</button>
+    <button class="toggle" data-metric="emptySub">EMPTY</button>
+  </div>
+
+  <div class="kpi-grid" id="monthKpis"></div>
+
+  <div class="card">
+    <h3 id="chartTitle">9개 터미널 — 수출입 + T/S (선택 월)</h3>
+    <div class="chart-box tall"><canvas id="chartMonthBar"></canvas></div>
+  </div>
+
+
+  <div class="card">
+    <h3>월간 상세 표 (선택 월)</h3>
+    <div style="overflow-x:auto">
+      <table id="tableMonth">
+        <thead>
+          <tr>
+            <th>순위</th><th>터미널</th><th>총계</th><th>수출입</th><th>환적</th><th>FULL</th><th>EMPTY</th>
+            <th>비중</th><th>MoM</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+<footer class="footer">workmate · 부산항 물량 대시보드 (2024~2026)</footer>
+<script src="data.js"></script>
+<script>
+window.addEventListener('error', e => {
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 페이지 렌더링 중 오류가 발생했습니다.</b><br>' + (e.message||'') + '<br><small>브라우저 콘솔(F12)에서 자세한 오류를 확인해주세요.</small>'; }
+});
+if (typeof Chart === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 차트 라이브러리(Chart.js)가 로드되지 않았습니다.</b><br>vendor/chart.umd.min.js 경로를 확인해주세요.'; }
+}
+if (typeof DATA === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 데이터(data.js)가 로드되지 않았습니다.</b><br>data.js 파일이 같은 폴더에 있는지 확인해주세요.'; }
+} else {
+applyCachedDashboardData();
+fetchDashboardDataIfNeeded();
+
+const fmt = n => Number(n).toLocaleString('ko-KR');
+const order = DATA.terminalOrder;
+
+// ===== 차트 인라인 라벨 plugin (홈과 동일) =====
+const segLabelPlugin = {
+  id: 'segLabel',
+  afterDatasetsDraw(chart, args, opts) {
+    if (!opts || !opts.enabled) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    chart.data.datasets.forEach((ds, dsi) => {
+      if (ds.type === 'line') return;
+      const meta = chart.getDatasetMeta(dsi);
+      if (meta.hidden) return;
+      meta.data.forEach((bar, i) => {
+        const v = ds.data[i];
+        if (v == null || v === 0) return;
+        const text = opts.format ? opts.format(v, ds, i, chart) : String(v);
+        if (!text) return;
+        const props = bar.getProps(['x','y','base'], true);
+        const segH = Math.abs(props.base - props.y);
+        if (segH < 14) return;
+        ctx.font = opts.font || 'bold 10.5px system-ui, "Pretendard", sans-serif';
+        ctx.fillStyle = opts.color || '#fff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, props.x, (props.y + props.base) / 2);
+      });
+    });
+    ctx.restore();
+  }
+};
+const topTotalPlugin = {
+  id: 'topTotal',
+  afterDatasetsDraw(chart, args, opts) {
+    if (!opts || !opts.enabled) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    (chart.data.labels || []).forEach((_, i) => {
+      let total = 0, topY = Infinity, x = 0, hasBar = false;
+      chart.data.datasets.forEach((ds, dsi) => {
+        if (ds.type === 'line') return;
+        const meta = chart.getDatasetMeta(dsi);
+        if (meta.hidden) return;
+        const bar = meta.data[i];
+        if (!bar) return;
+        const v = ds.data[i];
+        if (v == null) return;
+        total += v;
+        const props = bar.getProps(['x','y'], true);
+        if (props.y < topY) topY = props.y;
+        x = props.x;
+        hasBar = true;
+      });
+      if (!hasBar || total <= 0) return;
+      const text = opts.format ? opts.format(total, i, chart) : String(total);
+      ctx.font = opts.font || 'bold 11px system-ui, "Pretendard", sans-serif';
+      ctx.fillStyle = opts.color || '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(text, x, topY - 4);
+    });
+    ctx.restore();
+  }
+};
+Chart.register(segLabelPlugin, topTotalPlugin);
+
+const TERM_DISPLAY = {
+  'PNC': 'DPWB(前 PNC)',
+  'BPT':'BPT','HJNC':'HJNC','HPNT':'HPNT','PNIT':'PNIT',
+  'BNCT':'BNCT','BCT':'BCT','HBCT':'HBCT','DGT':'DGT'
+};
+
+const METRIC_LABEL = {
+  total:'총계', fullSub:'FULL', emptySub:'EMPTY',
+  // legacy
+  tradeSub:'수출입', tsTotal:'환적',
+};
+
+let selectedMonths = new Set([0]); // 0-indexed, 다중 선택. 기본: 1월
+let currentMetric = 'total';
+let chartBar;
+
+function sortedSel(){ return [...selectedMonths].sort((a,b)=>a-b); }
+function isContiguous(arr){ return arr.every((v,i,a) => i===0 || v === a[i-1]+1); }
+function selectionLabel(){
+  const arr = sortedSel();
+  if (arr.length === 0) return '미선택';
+  if (arr.length === 1) return DATA.months[arr[0]];
+  if (isContiguous(arr)) return `${arr[0]+1}~${arr[arr.length-1]+1}월`;
+  return arr.map(i => DATA.months[i]).join('·');
+}
+function sumAt(year, code, metric){
+  let s = 0;
+  selectedMonths.forEach(i => { s += valueAt(year, code, metric, i); });
+  return s;
+}
+// 전월 값: 1월이면 전년 12월로 자동 롤백. 데이터 없으면 null.
+function prevMonthVal(year, code, metric, idx){
+  if (idx > 0) return valueAt(year, code, metric, idx-1);
+  const prevY = String(parseInt(year, 10) - 1);
+  if (!DATA.yearlyTerminals[prevY]) return null;
+  return valueAt(prevY, code, metric, 11);
+}
+function prevMonthLabel(year, idx){
+  if (idx > 0) return `${year}.${String(idx).padStart(2,'0')}`;
+  return `${parseInt(year,10)-1}.12`;
+}
+
+// Year picker
+const years = Object.keys(DATA.yearlyTerminals).sort();
+const defaultYear = (DATA.latestReport && DATA.latestReport.year) ? String(DATA.latestReport.year) : years[years.length-1];
+const yearSelect = document.getElementById('yearSelect');
+years.forEach(y => {
+  const opt = document.createElement('option');
+  opt.value = y; opt.textContent = y + '년';
+  if (y === defaultYear) opt.selected = true;
+  yearSelect.appendChild(opt);
+});
+
+function monthsAvailableOf(year){
+  const m = DATA.yearlyTerminals[year].port.total.monthly;
+  let n = 0;
+  for (let i=0;i<m.length;i++) if (m[i]>0) n = i+1;
+  return n;
+}
+
+// 값 추출: monthly[i] for given metric
+function valueAt(year, code, metric, i){
+  const yt = DATA.yearlyTerminals[year];
+  const node = (code==='port') ? yt.port : yt.terminals[code];
+  if (!node) return 0;
+  if (metric === 'tsTotal'){
+    if (node.tsTotal && node.tsTotal.monthly) return node.tsTotal.monthly[i] || 0;
+    const ft = (node.fullTs && node.fullTs.monthly) ? (node.fullTs.monthly[i]||0) : 0;
+    const et = (node.emptyTs && node.emptyTs.monthly) ? (node.emptyTs.monthly[i]||0) : 0;
+    return ft + et;
+  }
+  if (node[metric] && node[metric].monthly) return node[metric].monthly[i] || 0;
+  return 0;
+}
+
+// Build month tabs (재구성) — 다중 선택
+const tabsBox = document.getElementById('monthTabs');
+function rebuildMonthTabs(){
+  const monthsN = monthsAvailableOf(yearSelect.value);
+  // 유효 범위 밖 선택 제거
+  [...selectedMonths].forEach(i => { if (i >= monthsN) selectedMonths.delete(i); });
+  if (selectedMonths.size === 0 && monthsN > 0) selectedMonths.add(0);
+  tabsBox.innerHTML = '';
+  DATA.months.forEach((m,i) => {
+    const b = document.createElement('button');
+    b.textContent = m;
+    b.className = 'toggle' + (selectedMonths.has(i)?' active':'');
+    if (i >= monthsN){
+      b.disabled = true;
+      b.style.opacity = '0.35';
+      b.style.cursor = 'not-allowed';
+      b.title = '데이터 없음';
+    } else {
+      b.onclick = () => {
+        if (selectedMonths.has(i)) selectedMonths.delete(i);
+        else selectedMonths.add(i);
+        if (selectedMonths.size === 0) selectedMonths.add(i); // 최소 1개 유지
+        refreshTabs();
+        updateAll();
+      };
+    }
+    tabsBox.appendChild(b);
+  });
+}
+function refreshTabs(){
+  [...tabsBox.children].forEach((b,i)=> {
+    if (!b.disabled) b.classList.toggle('active', selectedMonths.has(i));
+  });
+}
+
+// 전체 / 초기화 버튼
+document.getElementById('btnSelAll').onclick = () => {
+  const monthsN = monthsAvailableOf(yearSelect.value);
+  selectedMonths = new Set();
+  for (let i=0; i<monthsN; i++) selectedMonths.add(i);
+  refreshTabs(); updateAll();
+};
+document.getElementById('btnSelClear').onclick = () => {
+  selectedMonths = new Set([0]); // 1월만
+  refreshTabs(); updateAll();
+};
+
+// Metric toggles
+document.querySelectorAll('.toggle[data-metric]').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.toggle[data-metric]').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+    currentMetric = b.dataset.metric;
+    updateAll();
+  };
+});
+
+yearSelect.addEventListener('change', () => {
+  rebuildMonthTabs();
+  updateAll();
+});
+
+function updateAll(){
+  const year = yearSelect.value;
+  const monthsN = monthsAvailableOf(year);
+  const sel = sortedSel();
+  const selLabel = selectionLabel();
+  const port      = sumAt(year, 'port', currentMetric);
+  const portTotal = sumAt(year, 'port', 'total');
+  const metricLabel = METRIC_LABEL[currentMetric];
+  document.getElementById('metaLabel').textContent = `단위: TEU · ${year}년 ${selLabel} (가용 ${monthsN}개월 · 선택 ${sel.length}개월)`;
+  const splitLabel = currentMetric==='total' ? '수출입 + T/S'
+                   : currentMetric==='fullSub' ? 'FULL 수출입 + FULL T/S'
+                   : currentMetric==='emptySub' ? 'EMPTY 수출입 + EMPTY T/S'
+                   : metricLabel;
+  document.getElementById('chartTitle').textContent =
+    `9개 터미널 — ${year}년 ${selLabel} ${splitLabel}`;
+  document.getElementById('yearMeta').textContent = `${year}년 ${monthsN}개월 데이터 가용`;
+  document.getElementById('selSummary').textContent = `${sel.length}개월 선택 · ${selLabel}`;
+
+  const ranked = order.map(t => ({
+    name:t,
+    val: sumAt(year, t, currentMetric),
+    total: sumAt(year, t, 'total')
+  })).filter(r=>r.total>0 || r.val>0).sort((a,b)=>b.val-a.val);
+
+  if (ranked.length === 0){
+    document.getElementById('monthKpis').innerHTML = `<div class="kpi"><div class="label">데이터 없음</div><div class="value">—</div><div class="sub">${year}년 ${selLabel}에 데이터가 없습니다</div></div>`;
+    if (chartBar) chartBar.destroy();
+    document.querySelector('#tableMonth tbody').innerHTML = '';
+    return;
+  }
+
+  const top = ranked[0];
+  const bpt = ranked.find(r=>r.name==='BPT') || {val:0, total:0};
+  const bptShareMonth = portTotal>0 ? bpt.total / portTotal : 0;
+  const bptRank = ranked.findIndex(r=>r.name==='BPT')+1;
+
+  // MoM: 단일 월 선택일 때만 의미. 다중이면 "—". 1월 → 전년 12월 자동 비교
+  let bptMom = '-';
+  let momSub = '전월 대비';
+  if (sel.length === 1){
+    const i = sel[0];
+    const prev = prevMonthVal(year, 'BPT', 'total', i);
+    const cur = valueAt(year, 'BPT', 'total', i);
+    if (prev != null && prev > 0){
+      const v = (cur-prev)/prev*100;
+      bptMom = (v>0?'+':'') + v.toFixed(1) + '%';
+      momSub = `vs ${prevMonthLabel(year, i)}`;
+    } else if (prev == null){
+      momSub = '전년 데이터 없음';
+    }
+  } else if (sel.length > 1){
+    momSub = '다중 월 선택 — N/A';
+  }
+
+  document.getElementById('monthKpis').innerHTML = [
+    {label:`부산항 ${metricLabel}`, value: fmt(Math.round(port)), sub: `${year}년 ${selLabel}`},
+    {label:`BPT ${metricLabel}`, value: fmt(Math.round(bpt.val)), sub:`전체 ${port>0?(bpt.val/port*100).toFixed(2):'—'}%`, h:true},
+    {label:`BPT 총계 점유율`, value: (bptShareMonth*100).toFixed(2)+'%', sub:`${bptRank>0?bptRank+'위':'—'}`},
+    {label:`BPT 총계 MoM`, value: bptMom, sub: momSub},
+    {label:`1위 터미널`, value: TERM_DISPLAY[top.name]||top.name, sub: fmt(Math.round(top.val))+' TEU'},
+  ].map(k=>
+    `<div class="kpi ${k.h?'highlight':''}">
+      <div class="label">${k.label}</div>
+      <div class="value num">${k.value}</div>
+      <div class="sub">${k.sub}</div>
+    </div>`).join('');
+
+  // ===== Stacked Bar: 9개 터미널 (수출입 + T/S) — metric 토글에 따라 분할 기준 변경 =====
+  // total : tradeSub(수출입) + tsTotal(환적)
+  // fullSub: fullSub−fullTs (수출입 FULL) + fullTs (환적 FULL)
+  // emptySub: emptySub−emptyTs (수출입 EMPTY) + emptyTs (환적 EMPTY)
+  function splitOf(t){
+    if (currentMetric === 'fullSub'){
+      const trade = sumAt(year, t, 'fullSub') - sumAt(year, t, 'fullTs');
+      const ts    = sumAt(year, t, 'fullTs');
+      return { trade: Math.max(0,trade), ts, total: trade + ts };
+    }
+    if (currentMetric === 'emptySub'){
+      const trade = sumAt(year, t, 'emptySub') - sumAt(year, t, 'emptyTs');
+      const ts    = sumAt(year, t, 'emptyTs');
+      return { trade: Math.max(0,trade), ts, total: trade + ts };
+    }
+    // total (default)
+    return {
+      trade: sumAt(year, t, 'tradeSub'),
+      ts:    sumAt(year, t, 'tsTotal'),
+      total: sumAt(year, t, 'total'),
+    };
+  }
+  const stackedRanked = order.map(t => ({ name:t, ...splitOf(t) }))
+    .filter(r => r.total > 0).sort((a,b) => b.total - a.total);
+  // 부산항 합계도 metric 분할 기준으로 (퍼센트 기준값)
+  const denomTotal = stackedRanked.reduce((s,r)=>s+r.total, 0);
+
+  if (chartBar) chartBar.destroy();
+  chartBar = new Chart(document.getElementById('chartMonthBar'), {
+    type: 'bar',
+    data: {
+      labels: stackedRanked.map(r => TERM_DISPLAY[r.name]||r.name),
+      datasets: [
+        { label: currentMetric==='total' ? '수출입' : `${metricLabel} 수출입`,
+          data: stackedRanked.map(r=>r.trade),
+          backgroundColor: stackedRanked.map(r => r.name==='BPT' ? THEME.bpt : THEME.primary),
+          stack: 'a' },
+        { label: currentMetric==='total' ? 'T/S' : `${metricLabel} 환적`,
+          data: stackedRanked.map(r=>r.ts),
+          backgroundColor: stackedRanked.map(r => r.name==='BPT' ? THEME.bpt+'88' : THEME.primary+'66'),
+          borderRadius: 4, stack: 'a' },
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 26 } },
+      plugins: {
+        legend: { position: 'bottom' },
+        tooltip: { callbacks: {
+          label: ctx => `${ctx.dataset.label}: ${fmt(Math.round(ctx.parsed.y))} TEU (${denomTotal>0?(ctx.parsed.y/denomTotal*100).toFixed(2):'—'}%)`
+        }},
+        segLabel: {
+          enabled: true,
+          format: (v) => {
+            if (!v || denomTotal<=0) return '';
+            return `${fmt(Math.round(v/1000))}K (${(v/denomTotal*100).toFixed(1)}%)`;
+          },
+          color: '#fff',
+        },
+        topTotal: {
+          enabled: true,
+          format: (total) => {
+            if (denomTotal<=0) return '';
+            return `${fmt(Math.round(total/1000))}K (${(total/denomTotal*100).toFixed(1)}%)`;
+          },
+        }
+      },
+      scales: {
+        x: { stacked: true },
+        y: { stacked: true, ticks: { callback: v => (v/1000).toFixed(0)+'K' } }
+      }
+    }
+  });
+
+  // Table — 합계 컬럼은 선택 월 합산
+  const tbody = document.querySelector('#tableMonth tbody');
+  tbody.innerHTML = ranked.map((r,i) => {
+    const tradeV = sumAt(year, r.name, 'tradeSub');
+    const tsV    = sumAt(year, r.name, 'tsTotal');
+    const fullV  = sumAt(year, r.name, 'fullSub');
+    const emptyV = sumAt(year, r.name, 'emptySub');
+    const totalV = sumAt(year, r.name, 'total');
+    // MoM: 단일 선택일 때만. 1월 → 전년 12월 자동 비교
+    let mom = '-';
+    if (sel.length === 1){
+      const i0 = sel[0];
+      const p = prevMonthVal(year, r.name, 'total', i0);
+      const c = valueAt(year, r.name, 'total', i0);
+      if (p != null && p > 0){
+        const v = (c-p)/p*100;
+        const cls = v>=0?'up':'down';
+        mom = `<span class="${cls}">${(v>0?'+':'')+v.toFixed(1)}%</span>`;
+      }
+    }
+    const cls = r.name==='BPT'?'bpt-row':'';
+    return `<tr class="${cls}">
+      <td class="num">${i+1}</td>
+      <td>${TERM_DISPLAY[r.name]||r.name}${r.name==='BPT'?' <span class="badge bpt">자사</span>':''}</td>
+      <td class="num">${fmt(Math.round(totalV))}</td>
+      <td class="num">${fmt(Math.round(tradeV))}</td>
+      <td class="num">${fmt(Math.round(tsV))}</td>
+      <td class="num">${fmt(Math.round(fullV))}</td>
+      <td class="num">${fmt(Math.round(emptyV))}</td>
+      <td class="num">${portTotal>0?(totalV/portTotal*100).toFixed(2):'—'}%</td>
+      <td class="num">${mom}</td>
+    </tr>`;
+  }).join('') + `<tr class="total-row">
+    <td></td><td>부산항</td>
+    <td class="num">${fmt(Math.round(portTotal))}</td>
+    <td class="num">${fmt(Math.round(sumAt(year,'port','tradeSub')))}</td>
+    <td class="num">${fmt(Math.round(sumAt(year,'port','tsTotal')))}</td>
+    <td class="num">${fmt(Math.round(sumAt(year,'port','fullSub')))}</td>
+    <td class="num">${fmt(Math.round(sumAt(year,'port','emptySub')))}</td>
+    <td class="num">100.00%</td>
+    <td></td>
+  </tr>`;
+}
+
+rebuildMonthTabs();
+updateAll();
+}
+</script>
+<script src="capture.js"></script>
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+</body>
+</html>

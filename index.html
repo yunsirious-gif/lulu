@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>부산항 물량 대시보드 — 메인</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+</head>
+<body class="hub-body">
+<header class="top">
+  <h1>부산항 컨테이너 터미널 물량 대시보드</h1>
+  <div class="meta">BPT 영업팀 · 부산항 9개 컨 전용 터미널 · 2017~2026 다년도</div>
+</header>
+
+<main>
+  <div id="hubBanner" class="hub-banner"></div>
+
+  <section class="hub-grid">
+    <a href="port.html" class="hub-card hub-card-port">
+      <div class="hub-icon">📊</div>
+      <div class="hub-title">부산항 물동량 현황</div>
+      <div class="hub-desc">
+        부산항 9개 컨테이너 터미널의 월별·누계 물량, 보고서 양식,
+        선사별·서비스별 분석을 통합 제공합니다.
+      </div>
+      <ul class="hub-points">
+        <li>보고서 양식 (1~4 섹션)</li>
+        <li>월별 / 선사별 / 서비스별 보기</li>
+        <li>장기 시계열 (2017~2026)</li>
+      </ul>
+      <div class="hub-cta">바로가기 →</div>
+    </a>
+
+    <a href="bpt.html" class="hub-card hub-card-bpt">
+      <div class="hub-icon">🚢</div>
+      <div class="hub-title">BPT 물동량 현황</div>
+      <div class="hub-desc">
+        신선대감만터미널(BPT) 자사 raw 데이터 기반 월별 상세 분석.
+        부두별·선사별·FULL/EMPTY 구성까지 한 화면에.
+      </div>
+      <ul class="hub-points">
+        <li>신선대 vs 감만 부두별 비교</li>
+        <li>LOCAL·자T/S·타T/S 구성</li>
+        <li>선사별 LOCAL/T/S/FULL/EMPTY</li>
+      </ul>
+      <div class="hub-cta">바로가기 →</div>
+    </a>
+
+    <a href="lineup.html" class="hub-card hub-card-lineup">
+      <div class="hub-icon">⛴</div>
+      <div class="hub-title">선대 현황</div>
+      <div class="hub-desc">
+        신선대·감만 부두의 선사별 서비스 윈도우, 입항 예정 모선,
+        LANE 변경 이력을 한 화면에 모아 봅니다.
+      </div>
+      <ul class="hub-points">
+        <li>BPT 선대(서비스) 상세 현황</li>
+        <li>BPT WINDOWS (신선대 / 감만)</li>
+        <li>LANE 추가·폐쇄 기록</li>
+      </ul>
+      <div class="hub-cta">바로가기 →</div>
+    </a>
+
+    <a href="calculator.html" id="hubCardCalc" class="hub-card hub-card-calc" style="display:none">
+      <div class="hub-icon">🧮</div>
+      <div class="hub-title">물량 포션 계산기 <span style="font-size:11px;background:#f87171;color:#fff;padding:2px 7px;border-radius:4px;vertical-align:middle">관리자 전용</span></div>
+      <div class="hub-desc">
+        시리님이 만든 엑셀 양식과 동일한 레이아웃으로
+        신선대·감만·통합 데이터를 표시. BPT 페이지 계산 검증용.
+      </div>
+      <ul class="hub-points">
+        <li>4그룹 × 6사이즈 × VAN/TEU 표</li>
+        <li>LOCAL·T/S·Full·Empty·쉬프팅</li>
+        <li>신선대 + 감만 통합 비교</li>
+      </ul>
+      <div class="hub-cta">검증 페이지 →</div>
+    </a>
+  </section>
+
+  <div id="hubAdminHint" class="hub-admin-hint" style="display:none">
+    <b>🛠 관리자 모드</b> · 우상단 <b>관리자</b> 버튼을 누르면 사이드패널에서 데이터 업로드와 첨부 체크리스트를 바로 처리할 수 있습니다.
+  </div>
+</main>
+
+<footer class="footer">
+  자료: 신선대감만터미널 영업팀 / workmate
+</footer>
+
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script>
+// 마지막 갱신 시각 표시
+(async function showLastUpdate(){
+  try {
+    const { data: row } = await sb
+      .from('dashboard_state')
+      .select('updated_at, updated_by')
+      .eq('id','current')
+      .maybeSingle();
+    const b = document.getElementById('hubBanner');
+    if (row && row.updated_at){
+      const when = new Date(row.updated_at).toLocaleString('ko-KR');
+      b.innerHTML = `<span class="hub-banner-dot"></span> 데이터 마지막 갱신: <b>${when}</b> · by ${row.updated_by || '?'}`;
+      b.classList.add('show');
+    }
+  } catch (e) {
+    // 무시 (Supabase 비활성 시 fallback)
+  }
+})();
+
+// admin이면 안내 + 계산기 카드 표시
+(async function showAdminHint(){
+  const info = await getSessionInfo();
+  if (info && info.role === 'admin'){
+    document.getElementById('hubAdminHint').style.display = 'block';
+    const card = document.getElementById('hubCardCalc');
+    if (card) card.style.display = 'flex';
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BPT 물동량 현황 — 부산항 물량 대시보드</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>BPT 물동량 현황</h1>
+  <div class="meta" id="metaLabel">신선대감만터미널 자사 물동량</div>
+</header>
+<nav class="nav">
+  <a href="index.html" class="nav-home">↩ 메인</a>
+  <a href="bpt.html" class="active">홈</a>
+  <a href="port.html">📊 부산항 물동량</a>
+</nav>
+<main>
+  <div id="errBanner"></div>
+
+  <div class="year-picker">
+    <label for="bptYearSelect">연도</label>
+    <select id="bptYearSelect"></select>
+    <span id="bptMeta" class="year-meta"></span>
+  </div>
+
+  <div class="month-selector" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+    <h2 style="margin:0">월 선택 <small style="font-weight:400;font-size:12px;color:#64748b">— 중복 선택 가능</small></h2>
+    <div class="month-bulk" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <button class="toggle" id="bptSelAll" type="button">전체</button>
+      <button class="toggle" id="bptSelLatest" type="button">최신 월</button>
+      <span id="bptSelSummary" class="year-meta"></span>
+    </div>
+  </div>
+  <div class="month-tabs" id="bptMonthTabs"></div>
+
+  <div id="bptNoData" class="card" style="display:none;text-align:center;padding:50px 24px">
+    <div style="font-size:54px;margin-bottom:12px">📭</div>
+    <h2 style="margin:0 0 8px">아직 데이터가 없습니다</h2>
+    <p class="note">관리자 페이지에서 raw 3종(신선대 모선별 / 감만 모선별 / 하역료집계총괄표)을 업로드하면 이곳에 자동으로 표시됩니다.</p>
+  </div>
+
+  <div id="bptContent" style="display:none">
+    <!-- KPI -->
+    <div class="kpi-grid" id="bptKpis"></div>
+
+    <!-- 부두별 + 통합 표 -->
+    <div class="card">
+      <h3 id="bptCombinedTitle">신선대 + 감만 통합 — VAN / TEU</h3>
+      <div class="table-scroll">
+        <table id="bptCombinedTable">
+          <thead>
+            <tr>
+              <th>구분</th><th>사이즈</th><th>신선대</th><th>감만</th><th>계 (VAN)</th><th>TEU</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 그룹별 도넛/막대 -->
+    <div class="card-grid">
+      <div class="card">
+        <h3>LOCAL · 자T/S · 타T/S 구성 (TEU)</h3>
+        <div class="chart-box"><canvas id="bptChartGroup"></canvas></div>
+      </div>
+      <div class="card">
+        <h3>FULL vs EMPTY (TEU)</h3>
+        <div class="chart-box"><canvas id="bptChartFull"></canvas></div>
+      </div>
+    </div>
+
+    <!-- 부두 비교 -->
+    <div class="card">
+      <h3>신선대 vs 감만 (TEU)</h3>
+      <div class="chart-box"><canvas id="bptChartBerth"></canvas></div>
+    </div>
+
+    <!-- 선사별 표 -->
+    <div class="card">
+      <h3 id="bptCarrierTitle">선사별 물량 (LOCAL · 타TS · 자TS · FULL · EMPTY)</h3>
+      <div style="overflow-x:auto;max-height:500px">
+        <table id="bptCarrierTable">
+          <thead>
+            <tr><th>순위</th><th>선사</th><th>선사명</th><th>LOCAL</th><th>타TS</th><th>자TS</th><th>FULL</th><th>EMPTY</th><th>계</th><th>비중</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="capture.js"></script>
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+<script>
+window.addEventListener('error', e => {
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 페이지 오류:</b> ' + (e.message||''); }
+});
+
+const fmt = n => Number(n).toLocaleString('ko-KR');
+
+async function loadBptData(){
+  try {
+    const { data: row, error } = await sb.from('dashboard_state').select('data, updated_at').eq('id','current').maybeSingle();
+    if (error){ console.error('BPT fetch error', error); return { _error: error.message }; }
+    if (!row){ return { _empty: 'Supabase에 저장된 데이터가 없습니다 (dashboard_state.current 행 없음).' }; }
+    if (!row.data){ return { _empty: 'dashboard_state.current 행은 있으나 data가 비어있습니다.' }; }
+    if (!row.data.bptData || Object.keys(row.data.bptData).length === 0){
+      return { _empty: 'bptData 키가 없습니다. 관리자 사이드패널에서 raw 3종(신선대·감만·하역료)을 업로드해주세요.' };
+    }
+    return { bptData: row.data.bptData, updatedAt: row.updated_at };
+  } catch (e){
+    console.error('BPT data fetch failed', e);
+    return { _error: e.message || String(e) };
+  }
+}
+
+let chartGroup, chartFull, chartBerth;
+
+function isMonthFilled(d){
+  return d && (d.sinseondae || d.gamman || d.revenue || d.combined);
+}
+
+// ===== 다중 월 합산 =====
+function aggBerth(monthKeys, bptData, key){
+  let acc = null;
+  monthKeys.forEach(m => {
+    const md = bptData[m];
+    if (!md || !md[key]) return;
+    const x = md[key];
+    if (!acc){
+      acc = {
+        rows: x.rows.map(r => ({ group: r.group, size: r.size, van: r.van })),
+        groupTotals: (x.groupTotals||[]).map(g => ({ label: g.label, van: g.van, teu: g.teu })),
+        totalVAN: x.totalVAN, totalTEU: x.totalTEU,
+        fullTEU: x.fullTEU, emptyTEU: x.emptyTEU,
+        shifting: x.shifting || 0,
+      };
+    } else {
+      x.rows.forEach((r, i) => { if (acc.rows[i]) acc.rows[i].van += r.van; });
+      (x.groupTotals||[]).forEach((g, i) => {
+        if (acc.groupTotals[i]) { acc.groupTotals[i].van += g.van; acc.groupTotals[i].teu += g.teu; }
+      });
+      acc.totalVAN += x.totalVAN; acc.totalTEU += x.totalTEU;
+      acc.fullTEU += x.fullTEU; acc.emptyTEU += x.emptyTEU;
+      acc.shifting += (x.shifting || 0);
+    }
+  });
+  return acc;
+}
+function aggCombined(monthKeys, bptData){
+  let acc = null;
+  monthKeys.forEach(m => {
+    const md = bptData[m];
+    if (!md || !md.combined) return;
+    const c = md.combined;
+    if (!acc){
+      acc = {
+        rows: c.rows.map(r => ({ group: r.group, size: r.size, sinseondae: r.sinseondae, gamman: r.gamman, sum: r.sum })),
+        totalVAN: c.totalVAN, totalTEU: c.totalTEU,
+        fullTEU: c.fullTEU, emptyTEU: c.emptyTEU,
+        shifting: c.shifting || 0,
+      };
+    } else {
+      c.rows.forEach((r, i) => {
+        if (acc.rows[i]) { acc.rows[i].sinseondae += r.sinseondae; acc.rows[i].gamman += r.gamman; acc.rows[i].sum += r.sum; }
+      });
+      acc.totalVAN += c.totalVAN; acc.totalTEU += c.totalTEU;
+      acc.fullTEU += c.fullTEU; acc.emptyTEU += c.emptyTEU;
+      acc.shifting += (c.shifting || 0);
+    }
+  });
+  return acc;
+}
+// raw '합 계' 행 같은 비-선사 행 제외
+function isCarrierRow(code){
+  if (!code) return false;
+  const lc = String(code).trim().toLowerCase().replace(/\s+/g, '');
+  return !['합계','total','sum','계','소계'].includes(lc);
+}
+
+function aggRevenue(monthKeys, bptData){
+  const map = new Map();
+  monthKeys.forEach(m => {
+    const md = bptData[m];
+    if (!md || !md.revenue) return;
+    md.revenue.forEach(c => {
+      if (!isCarrierRow(c.code)) return;  // '합 계' 같은 비-선사 행 제외
+      if (!map.has(c.code)){
+        map.set(c.code, { code: c.code, name: c.name, contract: c.contract, local: 0, tts: 0, sts: 0, full: 0, empty: 0, total: 0 });
+      }
+      const a = map.get(c.code);
+      a.local += c.local||0; a.tts += c.tts||0; a.sts += c.sts||0;
+      a.full += c.full||0; a.empty += c.empty||0; a.total += c.total||0;
+      if (!a.name && c.name) a.name = c.name;
+    });
+  });
+  return Array.from(map.values());
+}
+function monthsLabel(keys){
+  if (!keys.length) return '';
+  if (keys.length === 1) return keys[0];
+  const sorted = [...keys].sort();
+  const all = sorted.length;
+  return `${sorted[0]} ~ ${sorted[all-1]} (${all}개월 합계)`;
+}
+
+function render(monthKeys, bptData){
+  const keys = Array.isArray(monthKeys) ? monthKeys : [monthKeys];
+  const filled = keys.filter(k => isMonthFilled(bptData[k]));
+  if (!filled.length){
+    document.getElementById('bptNoData').style.display = 'block';
+    document.getElementById('bptContent').style.display = 'none';
+    return;
+  }
+  document.getElementById('bptNoData').style.display = 'none';
+  document.getElementById('bptContent').style.display = '';
+  const label = monthsLabel(filled);
+  document.getElementById('metaLabel').textContent = `신선대감만터미널 자사 물동량 · ${label}`;
+
+  // 합산
+  const s = aggBerth(filled, bptData, 'sinseondae');
+  const g = aggBerth(filled, bptData, 'gamman');
+  const c = aggCombined(filled, bptData);
+  const rev = aggRevenue(filled, bptData);
+  const data = { sinseondae: s, gamman: g, combined: c, revenue: rev };  // 호환성
+
+  // KPI
+  const totalTEU = c ? c.totalTEU : ((s?s.totalTEU:0) + (g?g.totalTEU:0));
+  const totalVAN = c ? c.totalVAN : ((s?s.totalVAN:0) + (g?g.totalVAN:0));
+  const fullTEU = c ? c.fullTEU : ((s?s.fullTEU:0) + (g?g.fullTEU:0));
+  const emptyTEU = c ? c.emptyTEU : ((s?s.emptyTEU:0) + (g?g.emptyTEU:0));
+  const shifting = c ? c.shifting : ((s?s.shifting:0) + (g?g.shifting:0));
+  const fullShare = totalTEU > 0 ? fullTEU/totalTEU : 0;
+
+  document.getElementById('bptKpis').innerHTML = [
+    {label:'BPT 총 처리량', value: fmt(Math.round(totalTEU)) + ' TEU', sub: `VAN ${fmt(Math.round(totalVAN))} · 신선대 + 감만`, h:true},
+    {label:'신선대', value: s ? fmt(Math.round(s.totalTEU)) + ' TEU' : '—', sub: s ? `VAN ${fmt(s.totalVAN)}` : '데이터 없음'},
+    {label:'감만', value: g ? fmt(Math.round(g.totalTEU)) + ' TEU' : '—', sub: g ? `VAN ${fmt(g.totalVAN)}` : '데이터 없음'},
+    {label:'FULL 비중', value: (fullShare*100).toFixed(1) + '%', sub: `FULL ${fmt(Math.round(fullTEU))} / EMPTY ${fmt(Math.round(emptyTEU))}`},
+    {label:'쉬프팅 (TEU)', value: fmt(Math.round(shifting)), sub: `포함 시 ${fmt(Math.round(totalTEU + shifting))}`},
+  ].map(k =>
+    `<div class="kpi ${k.h?'highlight':''}"><div class="label">${k.label}</div><div class="value num">${k.value}</div><div class="sub">${k.sub||''}</div></div>`
+  ).join('');
+
+  // 통합 표
+  const tbody = document.querySelector('#bptCombinedTable tbody');
+  if (c){
+    tbody.innerHTML = c.rows.map(r => {
+      const sz = parseInt(r.size, 10);
+      const teu = sz === 20 ? r.sum : r.sum * 2;
+      return `<tr>
+        <td>${r.group}</td><td>${r.size}</td>
+        <td class="num">${fmt(r.sinseondae)}</td>
+        <td class="num">${fmt(r.gamman)}</td>
+        <td class="num"><b>${fmt(r.sum)}</b></td>
+        <td class="num">${fmt(teu)}</td>
+      </tr>`;
+    }).join('') + `<tr class="total-row">
+      <td colspan="4">합계</td>
+      <td class="num"><b>${fmt(c.totalVAN)}</b></td>
+      <td class="num"><b>${fmt(c.totalTEU)}</b></td>
+    </tr>`;
+  } else {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted)">신선대+감만 둘 다 업로드 후 표시됩니다</td></tr>`;
+  }
+
+  // 차트: 그룹별 TEU (LOCAL 수입+수출 / 자T/S / 타T/S)
+  if (chartGroup) chartGroup.destroy();
+  if (c){
+    // c.rows에서 그룹별 TEU 계산
+    const groupTEU = {};
+    c.rows.forEach(r => {
+      const sz = parseInt(r.size, 10);
+      const teu = sz === 20 ? r.sum : r.sum * 2;
+      groupTEU[r.group] = (groupTEU[r.group] || 0) + teu;
+    });
+    // LOCAL 수입+수출 묶기
+    const labels = ['LOCAL', '자T/S', '타T/S'];
+    const values = [
+      (groupTEU['LOCAL 수입']||0) + (groupTEU['LOCAL 수출']||0),
+      groupTEU['자T/S']||0,
+      groupTEU['타T/S']||0,
+    ];
+    chartGroup = new Chart(document.getElementById('bptChartGroup'), {
+      type: 'doughnut',
+      data: { labels, datasets: [{ data: values, backgroundColor: [THEME.primary, THEME.bpt+'cc', THEME.carriers[3]] }] },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'right' },
+          tooltip: { callbacks: { label: ctx => `${ctx.label}: ${fmt(Math.round(ctx.parsed))} TEU (${(ctx.parsed/totalTEU*100).toFixed(1)}%)` }}
+        }
+      }
+    });
+  }
+
+  // 차트: FULL vs EMPTY
+  if (chartFull) chartFull.destroy();
+  chartFull = new Chart(document.getElementById('bptChartFull'), {
+    type: 'doughnut',
+    data: { labels: ['FULL','EMPTY'], datasets: [{ data: [fullTEU, emptyTEU], backgroundColor: [THEME.primary, THEME.carriers[6]] }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { position: 'right' },
+        tooltip: { callbacks: { label: ctx => `${ctx.label}: ${fmt(Math.round(ctx.parsed))} TEU (${(ctx.parsed/totalTEU*100).toFixed(1)}%)` }}
+      }
+    }
+  });
+
+  // 차트: 신선대 vs 감만 (그룹별 TEU)
+  if (chartBerth) chartBerth.destroy();
+  if (s && g){
+    const labels = ['LOCAL 수입','LOCAL 수출','자T/S','타T/S'];
+    const sTEU = s.groupTotals.map(x=>x.teu);
+    const gTEU = g.groupTotals.map(x=>x.teu);
+    chartBerth = new Chart(document.getElementById('bptChartBerth'), {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          { label: '신선대', data: sTEU, backgroundColor: THEME.primary },
+          { label: '감만', data: gTEU, backgroundColor: THEME.bpt },
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'bottom' },
+          tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${fmt(Math.round(ctx.parsed.y))} TEU` }}
+        },
+        scales: { y: { ticks: { callback: v => (v/1000).toFixed(0)+'K' }}}
+      }
+    });
+  }
+
+  // 선사별 표
+  const tbody2 = document.querySelector('#bptCarrierTable tbody');
+  if (rev.length){
+    const sorted = rev.slice().filter(c=>c.total>0).sort((a,b)=>b.total-a.total);
+    const sumTotal = sorted.reduce((s,c)=>s+c.total, 0) || 1;
+    tbody2.innerHTML = sorted.map((c,i) => `<tr>
+      <td class="num">${i+1}</td>
+      <td>${c.code}</td>
+      <td style="text-align:left">${c.name||''}</td>
+      <td class="num">${fmt(c.local)}</td>
+      <td class="num">${fmt(c.tts)}</td>
+      <td class="num">${fmt(c.sts)}</td>
+      <td class="num">${fmt(c.full)}</td>
+      <td class="num">${fmt(c.empty)}</td>
+      <td class="num"><b>${fmt(c.total)}</b></td>
+      <td class="num">${(c.total/sumTotal*100).toFixed(2)}%</td>
+    </tr>`).join('');
+    document.getElementById('bptCarrierTitle').textContent =
+      `선사별 물량 (${sorted.length}개 선사, 합계 ${fmt(sumTotal)} VAN)`;
+  } else {
+    tbody2.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted)">하역료집계총괄표 업로드 후 표시됩니다</td></tr>`;
+  }
+}
+
+(async function init(){
+  const result = await loadBptData();
+  if (!result || !result.bptData || Object.keys(result.bptData).length === 0){
+    const box = document.getElementById('bptNoData');
+    box.style.display = 'block';
+    document.getElementById('bptContent').style.display = 'none';
+    // 진단 메시지 표시
+    let diagMsg = '관리자 페이지에서 raw 3종(신선대 모선별 / 감만 모선별 / 하역료집계총괄표)을 업로드하면 이곳에 자동으로 표시됩니다.';
+    if (result && result._error){
+      diagMsg = `<b style="color:#991b1b">⚠ Supabase fetch 오류:</b> ${result._error}`;
+    } else if (result && result._empty){
+      diagMsg = `<b style="color:#7c2d12">💡 상태:</b> ${result._empty}`;
+    }
+    box.querySelector('p').innerHTML = diagMsg;
+    return;
+  }
+  // 빈 월(데이터 없음)은 제외
+  const filledKeys = Object.keys(result.bptData)
+    .filter(m => isMonthFilled(result.bptData[m]))
+    .sort();  // 'YYYY.MM' 정렬
+  if (!filledKeys.length){
+    const box = document.getElementById('bptNoData');
+    box.style.display = 'block';
+    document.getElementById('bptContent').style.display = 'none';
+    box.querySelector('p').innerHTML = '<b style="color:#7c2d12">💡 상태:</b> 저장된 월 데이터가 모두 비어있습니다. 관리자 사이드패널에서 raw 3종을 다시 업로드해주세요.';
+    return;
+  }
+
+  // 연도별 가용 월 인덱스 (0~11) 집계
+  const yearMonths = {};  // { '2025': Set(0,1,2...), '2026': Set(0,1,2,3) }
+  filledKeys.forEach(k => {
+    const [y, m] = k.split('.');
+    if (!yearMonths[y]) yearMonths[y] = new Set();
+    yearMonths[y].add(parseInt(m, 10) - 1);
+  });
+  const years = Object.keys(yearMonths).sort();  // ['2025','2026']
+  const lastYear = years[years.length - 1];
+
+  // 연도 select 채우기
+  const yearSel = document.getElementById('bptYearSelect');
+  years.forEach(y => {
+    const opt = document.createElement('option');
+    opt.value = y; opt.textContent = `${y}년`;
+    yearSel.appendChild(opt);
+  });
+  yearSel.value = lastYear;
+
+  // 월 토글 12개 (기본: 가장 최근 연도의 마지막 월 1개)
+  const tabsBox = document.getElementById('bptMonthTabs');
+  const MONTH_LABELS = ['1월','2월','3월','4월','5월','6월','7월','8월','9월','10월','11월','12월'];
+  let selectedYear = lastYear;
+  let selectedMonths = new Set();
+  // 기본: 해당 연도의 가장 최근 가용 월 1개
+  (function setDefaultMonth(){
+    const avail = [...yearMonths[selectedYear]].sort((a,b)=>a-b);
+    if (avail.length) selectedMonths.add(avail[avail.length - 1]);
+  })();
+
+  function getSelectedKeys(){
+    return [...selectedMonths].sort((a,b)=>a-b).map(i =>
+      `${selectedYear}.${String(i+1).padStart(2,'0')}`
+    );
+  }
+  function updateSummary(){
+    const n = selectedMonths.size;
+    const total = yearMonths[selectedYear] ? yearMonths[selectedYear].size : 0;
+    document.getElementById('bptSelSummary').textContent =
+      `${selectedYear}년 · ${n}개월 선택 / ${total}개월 보유`;
+    document.getElementById('bptMeta').textContent =
+      `마지막 갱신 ${result.updatedAt ? new Date(result.updatedAt).toLocaleString('ko-KR') : '?'}`;
+  }
+  function rebuildMonthTabs(){
+    const avail = yearMonths[selectedYear] || new Set();
+    // 유효 범위 밖 선택 제거 (연도 전환 시)
+    [...selectedMonths].forEach(i => { if (!avail.has(i)) selectedMonths.delete(i); });
+    if (selectedMonths.size === 0 && avail.size > 0){
+      // 자동으로 가장 최근 가용 월 선택
+      const sorted = [...avail].sort((a,b)=>a-b);
+      selectedMonths.add(sorted[sorted.length - 1]);
+    }
+    tabsBox.innerHTML = '';
+    MONTH_LABELS.forEach((m, i) => {
+      const b = document.createElement('button');
+      b.textContent = m;
+      b.type = 'button';
+      const hasData = avail.has(i);
+      b.className = 'toggle' + (selectedMonths.has(i) ? ' active' : '');
+      if (!hasData){
+        b.disabled = true;
+        b.style.opacity = '0.35';
+        b.style.cursor = 'not-allowed';
+        b.title = '데이터 없음';
+      } else {
+        b.onclick = () => {
+          if (selectedMonths.has(i)) selectedMonths.delete(i);
+          else selectedMonths.add(i);
+          if (selectedMonths.size === 0) selectedMonths.add(i);  // 최소 1개 유지
+          refreshActive();
+          renderSelected();
+        };
+      }
+      tabsBox.appendChild(b);
+    });
+    refreshActive();
+  }
+  function refreshActive(){
+    [...tabsBox.children].forEach((b, i) => {
+      if (!b.disabled) b.classList.toggle('active', selectedMonths.has(i));
+    });
+    updateSummary();
+  }
+  function renderSelected(){
+    render(getSelectedKeys(), result.bptData);
+  }
+
+  yearSel.addEventListener('change', () => {
+    selectedYear = yearSel.value;
+    rebuildMonthTabs();
+    renderSelected();
+  });
+  document.getElementById('bptSelAll').onclick = () => {
+    const avail = yearMonths[selectedYear] || new Set();
+    selectedMonths = new Set([...avail]);
+    refreshActive();
+    renderSelected();
+  };
+  document.getElementById('bptSelLatest').onclick = () => {
+    const avail = [...(yearMonths[selectedYear] || [])].sort((a,b)=>a-b);
+    selectedMonths = new Set(avail.length ? [avail[avail.length - 1]] : []);
+    refreshActive();
+    renderSelected();
+  };
+
+  rebuildMonthTabs();
+  renderSelected();
+})();
+</script>
+</body>
+</html>

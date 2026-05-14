@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>척당 물량 — BPT 물동량</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+<style>
+.ships-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; align-items: stretch; }
+.ships-grid > .card { display: flex; flex-direction: column; }
+.ships-grid > .card > h3 { flex: 0 0 auto; }
+.ships-grid > .card > .chart-box { flex: 1 1 auto; height: auto; min-height: 320px; }
+.ships-grid > .card > .table-scroll { flex: 1 1 auto; }
+@media (max-width: 1100px){ .ships-grid { grid-template-columns: 1fr; } }
+.ships-table {
+  width: 100%; border-collapse: collapse; font-size: 12.5px;
+}
+.ships-table th, .ships-table td {
+  border: 1px solid #d1d5db; padding: 6px 10px; text-align: right;
+}
+.ships-table th { background: #f1f5f9; text-align: center; font-weight: 700; }
+.ships-table td.lbl { text-align: left; font-weight: 600; background: #fafafa; }
+.ships-table tr.total td { background: #fde68a; font-weight: 700; }
+.ships-table td.up { color: #15803d; font-weight: 700; }
+.ships-table td.down { color: #b91c1c; font-weight: 700; }
+.ships-table td.num { font-variant-numeric: tabular-nums; }
+.ships-empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>척당 물량 — 전년 대비</h1>
+  <div class="meta" id="metaLabel">신선대감만터미널 자사 · SHIP_SEQ unique = 척수, TEU/척 = 척당 물량</div>
+</header>
+<nav class="nav"><!-- nav.js가 자동 교체 --></nav>
+<main>
+  <div id="errBanner"></div>
+
+  <div class="year-picker">
+    <label for="shYearSelect">기준 연도</label>
+    <select id="shYearSelect"></select>
+    <span id="shMeta" class="year-meta"></span>
+  </div>
+
+  <div id="shNoData" class="card" style="display:none;text-align:center;padding:40px">
+    <div style="font-size:42px">📭</div>
+    <div id="shNoDataMsg" style="margin-top:8px">데이터 없음</div>
+  </div>
+
+  <div id="shContent" style="display:none">
+    <div class="ships-grid">
+      <div class="card">
+        <h3>BPT 통합 — 척당 TEU</h3>
+        <div class="table-scroll"><table class="ships-table" id="tblBpt"><tbody></tbody></table></div>
+      </div>
+      <div class="card">
+        <h3>전년 대비 척당 물량 증감 (BPT 통합)</h3>
+        <div class="chart-box"><canvas id="chartTEUperShip"></canvas></div>
+      </div>
+      <div class="card">
+        <h3>신선대 — 척당 TEU</h3>
+        <div class="table-scroll"><table class="ships-table" id="tblSin"><tbody></tbody></table></div>
+      </div>
+      <div class="card">
+        <h3>감만 — 척당 TEU</h3>
+        <div class="table-scroll"><table class="ships-table" id="tblGam"><tbody></tbody></table></div>
+      </div>
+    </div>
+
+    <div class="note" style="margin-top:14px">
+      ※ <b>척수</b> = SHIP_SEQ unique count (한 모선이 여러 번 입항하면 각 입항이 별도 척수)<br>
+      ※ <b>척당 TEU</b> = TEU ÷ 척수<br>
+      ※ <b>전년 동월</b>이 비어있으면 해당 월 raw가 업로드되지 않은 것 (admin에서 추가 업로드 필요)
+    </div>
+  </div>
+</main>
+
+<script src="capture.js"></script>
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+<script>
+window.addEventListener('error', e => {
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 오류:</b> ' + (e.message||''); }
+});
+
+const fmt = n => Number(Math.round(n)).toLocaleString('ko-KR');
+const fmtPct = n => (n>=0?'+':'') + n.toFixed(2) + '%';
+
+async function loadAll(){
+  const { data: row, error } = await sb.from('dashboard_state').select('data, updated_at').eq('id','current').maybeSingle();
+  if (error) throw error;
+  if (!row || !row.data || !row.data.bptData) return null;
+  return { bptData: row.data.bptData, updatedAt: row.updated_at };
+}
+
+// year별 12월 데이터 추출 (각 부두/통합)
+function buildYearTable(bptData, year, key){
+  // key: 'sinseondae' | 'gamman' | 'combined'
+  const monthly = new Array(12).fill(null).map(() => ({ ships: null, teu: null }));
+  for (let m = 1; m <= 12; m++){
+    const sheetKey = `${year}.${String(m).padStart(2,'0')}`;
+    const md = bptData[sheetKey];
+    if (!md) continue;
+    const data = md[key];
+    if (!data) continue;
+    monthly[m-1] = {
+      ships: (typeof data.ships === 'number' && data.ships > 0) ? data.ships : null,
+      teu: (typeof data.totalTEU === 'number' && data.totalTEU > 0) ? data.totalTEU : null,
+    };
+  }
+  return monthly;
+}
+
+function renderTable(tbody, curYear, prevYear, monthlyCur, monthlyPrev){
+  let html = `<thead>
+    <tr>
+      <th rowspan="2">월</th>
+      <th colspan="3">${curYear}년</th>
+      <th colspan="3">${prevYear}년 (전년)</th>
+      <th rowspan="2">척당 TEU<br>증감</th>
+    </tr>
+    <tr>
+      <th>척수</th><th>TEU</th><th>TEU/척</th>
+      <th>척수</th><th>TEU</th><th>TEU/척</th>
+    </tr>
+  </thead><tbody>`;
+
+  let sumCurShips=0, sumCurTeu=0, sumPrevShips=0, sumPrevTeu=0;
+  for (let i = 0; i < 12; i++){
+    const cur = monthlyCur[i];
+    const prev = monthlyPrev[i];
+    const curShips = cur && cur.ships != null ? cur.ships : null;
+    const curTeu = cur && cur.teu != null ? cur.teu : null;
+    const prevShips = prev && prev.ships != null ? prev.ships : null;
+    const prevTeu = prev && prev.teu != null ? prev.teu : null;
+    const curPer = (curShips && curTeu) ? (curTeu / curShips) : null;
+    const prevPer = (prevShips && prevTeu) ? (prevTeu / prevShips) : null;
+    const diffPct = (curPer != null && prevPer != null && prevPer > 0) ? ((curPer/prevPer - 1) * 100) : null;
+    if (curShips) { sumCurShips += curShips; sumCurTeu += curTeu; }
+    if (prevShips) { sumPrevShips += prevShips; sumPrevTeu += prevTeu; }
+    const diffCls = diffPct == null ? '' : (diffPct >= 0 ? 'up' : 'down');
+    html += `<tr>
+      <td class="lbl">${i+1}월</td>
+      <td class="num">${curShips != null ? fmt(curShips) : '<span class="ships-empty">-</span>'}</td>
+      <td class="num">${curTeu != null ? fmt(curTeu) : '<span class="ships-empty">-</span>'}</td>
+      <td class="num"><b>${curPer != null ? fmt(curPer) : '<span class="ships-empty">-</span>'}</b></td>
+      <td class="num">${prevShips != null ? fmt(prevShips) : '<span class="ships-empty">-</span>'}</td>
+      <td class="num">${prevTeu != null ? fmt(prevTeu) : '<span class="ships-empty">-</span>'}</td>
+      <td class="num"><b>${prevPer != null ? fmt(prevPer) : '<span class="ships-empty">-</span>'}</b></td>
+      <td class="num ${diffCls}">${diffPct != null ? fmtPct(diffPct) : '<span class="ships-empty">-</span>'}</td>
+    </tr>`;
+  }
+  // 합계
+  const sumCurPer = sumCurShips > 0 ? sumCurTeu / sumCurShips : null;
+  const sumPrevPer = sumPrevShips > 0 ? sumPrevTeu / sumPrevShips : null;
+  const sumDiff = (sumCurPer != null && sumPrevPer != null && sumPrevPer > 0) ? ((sumCurPer/sumPrevPer - 1) * 100) : null;
+  const sumDiffCls = sumDiff == null ? '' : (sumDiff >= 0 ? 'up' : 'down');
+  html += `<tr class="total">
+    <td class="lbl">합 계</td>
+    <td class="num">${sumCurShips ? fmt(sumCurShips) : '-'}</td>
+    <td class="num">${sumCurTeu ? fmt(sumCurTeu) : '-'}</td>
+    <td class="num">${sumCurPer != null ? fmt(sumCurPer) : '-'}</td>
+    <td class="num">${sumPrevShips ? fmt(sumPrevShips) : '-'}</td>
+    <td class="num">${sumPrevTeu ? fmt(sumPrevTeu) : '-'}</td>
+    <td class="num">${sumPrevPer != null ? fmt(sumPrevPer) : '-'}</td>
+    <td class="num ${sumDiffCls}">${sumDiff != null ? fmtPct(sumDiff) : '-'}</td>
+  </tr>`;
+  html += `</tbody>`;
+  tbody.innerHTML = html;
+}
+
+let chart;
+function renderChart(curYear, prevYear, monthlyCur, monthlyPrev){
+  if (chart) chart.destroy();
+  const labels = ['1월','2월','3월','4월','5월','6월','7월','8월','9월','10월','11월','12월'];
+  const curData = monthlyCur.map(m => (m && m.ships && m.teu) ? (m.teu/m.ships) : null);
+  const prevData = monthlyPrev.map(m => (m && m.ships && m.teu) ? (m.teu/m.ships) : null);
+  chart = new Chart(document.getElementById('chartTEUperShip'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: `${prevYear} TEU/척`,
+          data: prevData,
+          borderColor: THEME.carriers[6],
+          backgroundColor: THEME.carriers[6] + '40',
+          borderWidth: 2,
+          tension: 0.25,
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          spanGaps: true,
+        },
+        {
+          label: `${curYear} TEU/척`,
+          data: curData,
+          borderColor: THEME.primary,
+          backgroundColor: THEME.primary + '40',
+          borderWidth: 2.5,
+          tension: 0.25,
+          pointRadius: 5,
+          pointHoverRadius: 7,
+          spanGaps: true,
+        },
+      ],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { position: 'bottom' },
+        tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${ctx.parsed.y ? fmt(ctx.parsed.y)+' TEU/척' : '데이터 없음'}` }}
+      },
+      scales: { y: { beginAtZero: true, ticks: { callback: v => fmt(v) }}}
+    }
+  });
+}
+
+(async function init(){
+  let result;
+  try { result = await loadAll(); }
+  catch (e){
+    document.getElementById('shNoData').style.display = 'block';
+    document.getElementById('shNoDataMsg').innerHTML = `<b style="color:#991b1b">⚠ Supabase 오류:</b> ${e.message||e}`;
+    return;
+  }
+  if (!result){
+    document.getElementById('shNoData').style.display = 'block';
+    document.getElementById('shNoDataMsg').textContent = '저장된 BPT 데이터가 없습니다. 관리자 페이지에서 raw를 업로드해주세요.';
+    return;
+  }
+  // 사용 가능 연도
+  const years = new Set();
+  Object.keys(result.bptData).forEach(k => {
+    const md = result.bptData[k];
+    if (!md || (!md.sinseondae && !md.gamman && !md.combined)) return;
+    const y = k.split('.')[0];
+    if (y) years.add(y);
+  });
+  const yearList = [...years].sort();
+  if (!yearList.length){
+    document.getElementById('shNoData').style.display = 'block';
+    document.getElementById('shNoDataMsg').textContent = '저장된 월 데이터가 모두 비어있습니다.';
+    return;
+  }
+  const yearSel = document.getElementById('shYearSelect');
+  yearList.forEach(y => {
+    const opt = document.createElement('option');
+    opt.value = y; opt.textContent = `${y}년`;
+    yearSel.appendChild(opt);
+  });
+  yearSel.value = yearList[yearList.length - 1];
+
+  function renderAll(){
+    document.getElementById('shNoData').style.display = 'none';
+    document.getElementById('shContent').style.display = '';
+    const curYear = parseInt(yearSel.value, 10);
+    const prevYear = curYear - 1;
+    document.getElementById('shMeta').textContent =
+      `${curYear}년 vs ${prevYear}년 비교 · 마지막 갱신 ${result.updatedAt ? new Date(result.updatedAt).toLocaleString('ko-KR') : '?'}`;
+
+    const curBpt = buildYearTable(result.bptData, curYear, 'combined');
+    const prvBpt = buildYearTable(result.bptData, prevYear, 'combined');
+    const curSin = buildYearTable(result.bptData, curYear, 'sinseondae');
+    const prvSin = buildYearTable(result.bptData, prevYear, 'sinseondae');
+    const curGam = buildYearTable(result.bptData, curYear, 'gamman');
+    const prvGam = buildYearTable(result.bptData, prevYear, 'gamman');
+
+    renderTable(document.getElementById('tblBpt'), curYear, prevYear, curBpt, prvBpt);
+    renderTable(document.getElementById('tblSin'), curYear, prevYear, curSin, prvSin);
+    renderTable(document.getElementById('tblGam'), curYear, prevYear, curGam, prvGam);
+    renderChart(curYear, prevYear, curBpt, prvBpt);
+  }
+
+  yearSel.addEventListener('change', renderAll);
+  renderAll();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>물량 포션 계산기 — 관리자</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+<style>
+.calc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
+@media (max-width: 1100px){ .calc-grid { grid-template-columns: 1fr; } }
+.calc-card {
+  background: #fff; border: 1px solid var(--border); border-radius: 8px;
+  padding: 14px 16px;
+}
+.calc-card h3 {
+  margin: 0 0 12px; font-size: 15px; font-weight: 700;
+  padding-bottom: 8px; border-bottom: 2px solid var(--primary);
+  display: flex; justify-content: space-between; align-items: baseline;
+}
+.calc-card h3 .sub { font-size: 12px; color: var(--muted); font-weight: 500; }
+.calc-table {
+  width: 100%; border-collapse: collapse; font-size: 12.5px;
+}
+.calc-table th, .calc-table td {
+  border: 1px solid #d1d5db; padding: 5px 8px; text-align: right;
+}
+.calc-table th { background: #f1f5f9; font-weight: 700; text-align: center; }
+.calc-table td.lbl { text-align: center; font-weight: 600; background: #fafafa; }
+.calc-table td.lbl-l { text-align: left; }
+.calc-table tr.group-head td { background: #e0f2fe; font-weight: 700; }
+.calc-table tr.ttl-row td { background: #fef3c7; font-weight: 700; }
+.calc-table tr.ttl-row td.lbl { background: #fde68a; }
+.calc-table td.merged { vertical-align: middle; background: #fafafa; font-weight: 600; text-align: center; }
+.calc-table tr.empty-row td { background: #fee2e2; }
+.calc-table tr.full-row td { background: #dcfce7; }
+.calc-table tr.shifting-row td { background: #f3e8ff; }
+.calc-table td.num { font-family: 'Pretendard', 'Tahoma', sans-serif; font-variant-numeric: tabular-nums; }
+.calc-table td.pct { color: #1e40af; font-weight: 600; }
+.calc-table td.lc { background: #fff7ed; font-weight: 700; }
+
+/* 탭 */
+.calc-tabs {
+  display: flex; gap: 4px;
+  margin: 14px 0 4px;
+  border-bottom: 2px solid var(--border);
+  flex-wrap: wrap;
+}
+.calc-tab {
+  background: transparent; border: 1px solid var(--border); border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  padding: 9px 14px; font-size: 13px; cursor: pointer; font-family: inherit;
+  color: var(--muted); font-weight: 600;
+}
+.calc-tab:hover { background: #f1f5f9; }
+.calc-tab.active {
+  background: #fff; color: var(--text);
+  border-color: var(--border); border-bottom-color: #fff;
+  margin-bottom: -2px;
+}
+.calc-table-compact { font-size: 11.5px; }
+.calc-table-compact th, .calc-table-compact td { padding: 4px 6px; }
+.calc-table tr.terminal-head td { background: #dbeafe; font-weight: 800; font-size: 12.5px; }
+.calc-table tr.sub-head td { background: #e0e7ff; font-weight: 700; }
+.calc-table tr.cspd-head td { background: #fef3c7; font-weight: 700; }
+.calc-table .lbl-r { text-align: right !important; padding-right: 8px; }
+.table-scroll { overflow-x: auto; }
+.carr6-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+@media (max-width: 1400px){ .carr6-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 900px){ .carr6-grid { grid-template-columns: 1fr; } }
+.calc-meta { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.calc-no-data {
+  text-align: center; padding: 40px; color: var(--muted);
+  background: #fff; border: 1px dashed var(--border); border-radius: 8px;
+  margin-top: 24px;
+}
+</style>
+</head>
+<body data-require-role="admin">
+<header class="top">
+  <h1>🧮 물량 포션 계산기 (관리자 전용)</h1>
+  <div class="meta">BPT raw 데이터를 사용자 엑셀 양식과 동일한 형태로 표시 · 검증용</div>
+</header>
+<nav class="nav">
+  <a href="index.html" class="nav-home">↩ 메인</a>
+  <a href="bpt.html">🚢 BPT 물동량</a>
+  <a href="calculator.html" class="active">🧮 물량 포션 계산기</a>
+</nav>
+<main>
+  <div id="errBanner"></div>
+
+  <div class="year-picker">
+    <label for="calcYearSelect">연도</label>
+    <select id="calcYearSelect"></select>
+    <label for="calcMonthSelect" style="margin-left:8px">월</label>
+    <select id="calcMonthSelect"></select>
+    <span id="calcMeta" class="year-meta"></span>
+  </div>
+
+  <div class="calc-tabs" id="calcTabs">
+    <button class="calc-tab active" data-tab="berth" type="button">부두별 (신선대/감만)</button>
+    <button class="calc-tab" data-tab="terminals" type="button">터미널별 취합자료</button>
+    <button class="calc-tab" data-tab="cspd" type="button">CSPD (코스코 양식)</button>
+    <button class="calc-tab" data-tab="carrier" type="button">월초 선사별</button>
+  </div>
+
+  <div id="calcNoData" class="calc-no-data" style="display:none">
+    <div style="font-size:42px;margin-bottom:8px">📭</div>
+    <div id="calcNoDataMsg">데이터 없음</div>
+  </div>
+
+  <!-- 탭 1: 부두별 -->
+  <div id="calcContent" class="calc-tab-panel" data-panel="berth">
+    <div class="calc-grid">
+      <div class="calc-card">
+        <h3>신선대 <span class="sub" id="sinSub"></span></h3>
+        <table class="calc-table" id="tblSin"><tbody></tbody></table>
+      </div>
+      <div class="calc-card">
+        <h3>감만 <span class="sub" id="gamSub"></span></h3>
+        <table class="calc-table" id="tblGam"><tbody></tbody></table>
+      </div>
+    </div>
+
+    <div class="calc-card" style="margin-top:18px">
+      <h3>신선대 + 감만 (통합) <span class="sub" id="comSub"></span></h3>
+      <table class="calc-table" id="tblCom"><tbody></tbody></table>
+    </div>
+  </div>
+
+  <!-- 탭 2: 터미널별 취합자료 -->
+  <div class="calc-tab-panel" data-panel="terminals" style="display:none">
+    <!-- BPT 가로 양식 -->
+    <div class="calc-card">
+      <h3>BPT 가로 양식 <span class="sub" id="termHorzSub"></span></h3>
+      <div class="note" style="margin:6px 0 12px">※ 한 줄 가로 양식 — 숫자 셀만 드래그하면 값만 복사됩니다</div>
+      <div class="table-scroll">
+        <table class="calc-table" id="tblTermsHorz"><tbody></tbody></table>
+      </div>
+    </div>
+
+    <!-- DGT 세로 양식 -->
+    <div class="calc-card" style="margin-top:18px">
+      <h3>DGT 제출용 세로 양식 <span class="sub" id="termSub"></span></h3>
+      <div class="note" style="margin:6px 0 12px">※ 부산항 + 9개 터미널별 총계 / 수출입 소계 / FULL · EMPTY 블록 양식 · `by Terminal` 업로드 데이터 기반</div>
+      <div class="table-scroll">
+        <table class="calc-table calc-table-compact" id="tblTerminals"><tbody></tbody></table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 탭 3: CSPD 코스코 양식 -->
+  <div class="calc-tab-panel" data-panel="cspd" style="display:none">
+    <div class="calc-card">
+      <h3>CSPD — 코스코 그룹 보고 양식 <span class="sub" id="cspdSub"></span></h3>
+      <div class="note" style="margin:6px 0 12px">※ BPT(신선대+감만) 합산을 코스코 그룹 양식으로 표시 — 외무 컨테이너 × {수입/수출/환적} × {Laden/Empty} × {20'/40'} TEU</div>
+      <div class="table-scroll">
+        <table class="calc-table" id="tblCspd"><tbody></tbody></table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 탭 4: 월초 선사별 — 6개 표 (양식 그대로) -->
+  <div class="calc-tab-panel" data-panel="carrier" style="display:none">
+    <div class="note" style="margin:8px 0 14px">※ 사용자 엑셀 양식의 6개 표 그대로 — 선사 순서·색상 유지, 숫자 셀만 드래그하면 값만 복사됩니다 · <span id="carrSub" class="year-meta"></span></div>
+    <div class="carr6-grid">
+      <div class="calc-card">
+        <h3 style="background:#DAE3F3">월초-선사별물량 (33행)</h3>
+        <table class="calc-table calc-table-compact" id="tblCarr1"><tbody></tbody></table>
+      </div>
+      <div class="calc-card">
+        <h3 style="background:#DAE3F3">BPT (43행)</h3>
+        <table class="calc-table calc-table-compact" id="tblCarr2"><tbody></tbody></table>
+      </div>
+      <div class="calc-card">
+        <h3 style="background:#DAE3F3">CSPD (16행)</h3>
+        <table class="calc-table calc-table-compact" id="tblCarr3"><tbody></tbody></table>
+      </div>
+      <div class="calc-card">
+        <h3 style="background:#DAE3F3">월초-단가증감-선사별 (23행)</h3>
+        <table class="calc-table calc-table-compact" id="tblCarr4"><tbody></tbody></table>
+      </div>
+      <div class="calc-card">
+        <h3 style="background:#DAE3F3">DGT (42행)</h3>
+        <table class="calc-table calc-table-compact" id="tblCarr5"><tbody></tbody></table>
+      </div>
+      <div class="calc-card">
+        <h3 style="background:#DAE3F3">상위 9개 + 기타 (BB3:BD12)</h3>
+        <table class="calc-table calc-table-compact" id="tblCarr6"><tbody></tbody></table>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+<script>
+window.addEventListener('error', e => {
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 오류:</b> ' + (e.message||''); }
+});
+
+const fmt = n => Number(Math.round(n)).toLocaleString('ko-KR');
+const fmtPct = n => (n*100).toFixed(2) + '%';
+
+const GROUP_LABELS = ['LOCAL 수입','LOCAL 수출','자T/S','타T/S'];
+const GROUP_DISPLAY = ['수입','수출','자부두 T/S','타부두 T/S'];
+const SIZE_KEYS = ['20F','40F','45F','20M','40M','45M'];
+
+function teuOf(size, van){ return size.startsWith('20') ? van : van * 2; }
+
+// 부두별 (원래 깔끔한 표 형태)
+function renderBerthTable(tbody, data){
+  if (!data){
+    tbody.innerHTML = `<tr><td colspan="6" style="padding:20px;text-align:center;color:var(--muted)">데이터 없음</td></tr>`;
+    return;
+  }
+  const groupTEU = [0,0,0,0];
+  const groupVAN = [0,0,0,0];
+  data.rows.forEach(r => {
+    const gi = GROUP_LABELS.indexOf(r.group);
+    if (gi < 0) return;
+    groupTEU[gi] += teuOf(r.size, r.van);
+    groupVAN[gi] += r.van;
+  });
+  const totalTEU = data.totalTEU || groupTEU.reduce((a,b)=>a+b, 0);
+  const totalVAN = data.totalVAN || groupVAN.reduce((a,b)=>a+b, 0);
+  const localTEU = groupTEU[0] + groupTEU[1];
+  const tsTEU = groupTEU[2] + groupTEU[3];
+  const fullTEU = data.fullTEU || 0;
+  const emptyTEU = data.emptyTEU || 0;
+  const shifting = data.shifting || 0;
+
+  let html = `<thead>
+    <tr><th>구분</th><th>사이즈</th><th>물량(VAN)</th><th>물량(TEU)</th><th>비율</th><th>LOCAL/T/S</th></tr>
+  </thead><tbody>`;
+  GROUP_LABELS.forEach((gl, gi) => {
+    SIZE_KEYS.forEach((sz, si) => {
+      const idx = gi * 6 + si;
+      const r = data.rows[idx] || { van: 0 };
+      const isHead = si === 0;
+      const groupCell = isHead
+        ? `<td rowspan="6" class="merged">${GROUP_DISPLAY[gi]}</td>` : '';
+      const teuCell = isHead
+        ? `<td rowspan="6" class="num">${fmt(groupTEU[gi])}</td>` : '';
+      const pctCell = isHead
+        ? `<td rowspan="6" class="pct">${totalTEU>0 ? fmtPct(groupTEU[gi]/totalTEU) : '-'}</td>` : '';
+      let lcCell = '';
+      if (isHead && gi === 0){
+        lcCell = `<td rowspan="12" class="num lc">${fmt(localTEU)}</td>`;
+      } else if (isHead && gi === 2){
+        lcCell = `<td rowspan="12" class="num lc">${fmt(tsTEU)}</td>`;
+      }
+      html += `<tr>${groupCell}<td class="lbl">${sz}</td><td class="num">${fmt(r.van)}</td>${teuCell}${pctCell}${lcCell}</tr>`;
+    });
+  });
+
+  const ttlHtml = `
+    <tr class="ttl-row"><td colspan="2" class="lbl">TTL · VAN</td><td class="num"><b>${fmt(totalVAN)}</b></td><td></td><td></td><td></td></tr>
+    <tr class="ttl-row"><td colspan="2" class="lbl">TTL · TEU</td><td class="num"><b>${fmt(totalTEU)}</b></td><td class="num">${fmt(totalTEU)}</td><td></td><td></td></tr>
+    <tr class="empty-row"><td colspan="2" class="lbl">Empty (TEU)</td><td class="num">${fmt(emptyTEU)}</td><td></td><td class="pct">${totalTEU>0?fmtPct(emptyTEU/totalTEU):'-'}</td><td></td></tr>
+    <tr class="full-row"><td colspan="2" class="lbl">Full (TEU)</td><td class="num">${fmt(fullTEU)}</td><td></td><td class="pct">${totalTEU>0?fmtPct(fullTEU/totalTEU):'-'}</td><td></td></tr>
+    <tr class="ttl-row"><td colspan="2" class="lbl">Empty + Full</td><td class="num"><b>${fmt(emptyTEU+fullTEU)}</b></td><td></td><td></td><td></td></tr>
+    <tr class="shifting-row"><td colspan="2" class="lbl">쉬프팅 (TEU)</td><td class="num">${fmt(shifting)}</td><td></td><td class="pct">${totalTEU>0?fmtPct(shifting/totalTEU):'-'}</td><td></td></tr>
+  `;
+  html += ttlHtml + `</tbody>`;
+  tbody.innerHTML = html;
+}
+
+// 통합 (원래 깔끔한 표)
+function renderCombinedTable(tbody, combined){
+  if (!combined){
+    tbody.innerHTML = `<tr><td colspan="8" style="padding:20px;text-align:center;color:var(--muted)">신선대 + 감만 둘 다 업로드되어야 표시됩니다</td></tr>`;
+    return;
+  }
+  const groupTEU = [0,0,0,0];
+  combined.rows.forEach(r => {
+    const gi = GROUP_LABELS.indexOf(r.group);
+    if (gi < 0) return;
+    groupTEU[gi] += teuOf(r.size, r.sum);
+  });
+  const totalTEU = combined.totalTEU || 0;
+  const totalVAN = combined.totalVAN || 0;
+  const localTEU = groupTEU[0] + groupTEU[1];
+  const tsTEU = groupTEU[2] + groupTEU[3];
+  const fullTEU = combined.fullTEU || 0;
+  const emptyTEU = combined.emptyTEU || 0;
+  const shifting = combined.shifting || 0;
+
+  let html = `<thead><tr>
+    <th>구분</th><th>사이즈</th>
+    <th>신선대(VAN)</th><th>감만(VAN)</th><th>계(VAN)</th>
+    <th>물량(TEU)</th><th>비율</th><th>LOCAL/T/S</th>
+  </tr></thead><tbody>`;
+  GROUP_LABELS.forEach((gl, gi) => {
+    SIZE_KEYS.forEach((sz, si) => {
+      const idx = gi * 6 + si;
+      const r = combined.rows[idx] || { sinseondae: 0, gamman: 0, sum: 0 };
+      const isHead = si === 0;
+      const groupCell = isHead
+        ? `<td rowspan="6" class="merged">${GROUP_DISPLAY[gi]}</td>` : '';
+      const teuCell = isHead
+        ? `<td rowspan="6" class="num">${fmt(groupTEU[gi])}</td>` : '';
+      const pctCell = isHead
+        ? `<td rowspan="6" class="pct">${totalTEU>0 ? fmtPct(groupTEU[gi]/totalTEU) : '-'}</td>` : '';
+      let lcCell = '';
+      if (isHead && gi === 0){
+        lcCell = `<td rowspan="12" class="num lc">${fmt(localTEU)}</td>`;
+      } else if (isHead && gi === 2){
+        lcCell = `<td rowspan="12" class="num lc">${fmt(tsTEU)}</td>`;
+      }
+      html += `<tr>${groupCell}<td class="lbl">${sz}</td>
+        <td class="num">${fmt(r.sinseondae)}</td>
+        <td class="num">${fmt(r.gamman)}</td>
+        <td class="num"><b>${fmt(r.sum)}</b></td>
+        ${teuCell}${pctCell}${lcCell}</tr>`;
+    });
+  });
+
+  const ttlHtml = `
+    <tr class="ttl-row"><td colspan="4" class="lbl">TTL · VAN</td><td class="num"><b>${fmt(totalVAN)}</b></td><td></td><td></td><td></td></tr>
+    <tr class="ttl-row"><td colspan="4" class="lbl">TTL · TEU</td><td class="num"><b>${fmt(totalTEU)}</b></td><td class="num">${fmt(totalTEU)}</td><td></td><td></td></tr>
+    <tr class="empty-row"><td colspan="4" class="lbl">Empty (TEU)</td><td></td><td class="num">${fmt(emptyTEU)}</td><td class="pct">${totalTEU>0?fmtPct(emptyTEU/totalTEU):'-'}</td><td></td></tr>
+    <tr class="full-row"><td colspan="4" class="lbl">Full (TEU)</td><td></td><td class="num">${fmt(fullTEU)}</td><td class="pct">${totalTEU>0?fmtPct(fullTEU/totalTEU):'-'}</td><td></td></tr>
+    <tr class="ttl-row"><td colspan="4" class="lbl">Empty + Full</td><td></td><td class="num"><b>${fmt(emptyTEU+fullTEU)}</b></td><td></td><td></td></tr>
+    <tr class="shifting-row"><td colspan="4" class="lbl">쉬프팅 (TEU)</td><td></td><td class="num">${fmt(shifting)}</td><td class="pct">${totalTEU>0?fmtPct(shifting/totalTEU):'-'}</td><td></td></tr>
+  `;
+  html += ttlHtml + `</tbody>`;
+  tbody.innerHTML = html;
+}
+
+async function loadAllData(){
+  const { data: row, error } = await sb.from('dashboard_state').select('data, updated_at').eq('id','current').maybeSingle();
+  if (error){ throw error; }
+  if (!row || !row.data) return null;
+  return { data: row.data, updatedAt: row.updated_at };
+}
+
+// ===== 탭 2-1: BPT 가로 양식 =====
+// 행: BPT(신선대+감만) / 신선대 / 감만 — IN/OUT/자T·S/타T·S/SUB TTL/SHIFT'G/GRAND TTL
+function renderTermsHorzTable(tbody, md){
+  if (!md){
+    tbody.innerHTML = `<tr><td colspan="8" style="padding:30px;text-align:center;color:var(--muted)">BPT raw 데이터가 필요합니다</td></tr>`;
+    return;
+  }
+  // 한 부두 데이터에서 IN/OUT/자T·S/타T·S TEU 추출
+  function metrics(berth){
+    if (!berth) return null;
+    const gt = berth.groupTotals || [];
+    // groupTotals 순서: LOCAL 수입, LOCAL 수출, 자T/S, 타T/S
+    const IN = gt[0] ? gt[0].teu : 0;
+    const OUT = gt[1] ? gt[1].teu : 0;
+    const selfTS = gt[2] ? gt[2].teu : 0;
+    const otherTS = gt[3] ? gt[3].teu : 0;
+    const subttl = IN + OUT + selfTS + otherTS;
+    const shifting = berth.shifting || 0;
+    return { IN, OUT, selfTS, otherTS, subttl, shifting, grand: subttl + shifting };
+  }
+  const sin = metrics(md.sinseondae);
+  const gam = metrics(md.gamman);
+  // BPT 통합 = 신선대 + 감만
+  let bpt = null;
+  if (sin && gam){
+    bpt = {
+      IN: sin.IN + gam.IN,
+      OUT: sin.OUT + gam.OUT,
+      selfTS: sin.selfTS + gam.selfTS,
+      otherTS: sin.otherTS + gam.otherTS,
+      subttl: sin.subttl + gam.subttl,
+      shifting: sin.shifting + gam.shifting,
+      grand: sin.grand + gam.grand,
+    };
+  } else if (sin){
+    bpt = sin;
+  } else if (gam){
+    bpt = gam;
+  }
+
+  // 헤더 2행 (구분 / IN / OUT / 자T·S / 타T·S / SUB TTL / SHIFT'G / GRAND TTL)
+  let html = `<thead>
+    <tr><th rowspan="2">구분</th>
+        <th>IN</th><th>OUT</th><th>자 T/S</th><th>타 T/S</th><th>SUB TTL</th><th>SHIFT'G</th><th>GRAND TTL</th></tr>
+    <tr><th>(TEU)</th><th>(TEU)</th><th>(TEU)</th><th>(TEU)</th><th>(TEU)</th><th>(TEU)</th><th>(TEU)</th></tr>
+  </thead><tbody>`;
+  function row(label, m){
+    if (!m) return `<tr><td class="lbl-l"><b>${label}</b></td><td colspan="7" style="text-align:center;color:var(--muted)">데이터 없음</td></tr>`;
+    return `<tr>
+      <td class="lbl-l"><b>${label}</b></td>
+      <td class="num">${fmt(m.IN)}</td>
+      <td class="num">${fmt(m.OUT)}</td>
+      <td class="num">${fmt(m.selfTS)}</td>
+      <td class="num">${fmt(m.otherTS)}</td>
+      <td class="num"><b>${fmt(m.subttl)}</b></td>
+      <td class="num">${fmt(m.shifting)}</td>
+      <td class="num"><b>${fmt(m.grand)}</b></td>
+    </tr>`;
+  }
+  html += row('BPT', bpt);
+  html += row('신선대', sin);
+  html += row('감만', gam);
+  html += `</tbody>`;
+  tbody.innerHTML = html;
+}
+
+// ===== 탭 2-2: DGT 제출용 BPT 블록 (양식 그대로, 14행 × 2열) =====
+// 데이터 소스 = 우리 BPT raw (combined + sinseondae + gamman)
+function renderTerminalsTable(tbody, md, monthKey){
+  if (!md || !md.combined){
+    tbody.innerHTML = `<tr><td colspan="2" style="padding:30px;text-align:center;color:var(--muted)">BPT raw(신선대+감만) 둘 다 업로드되어야 표시됩니다</td></tr>`;
+    return;
+  }
+  // 그룹별 TEU·F·M 분해 (combined.rows 기준)
+  function aggGroup(gi){
+    let teu = 0, full = 0, empty = 0;
+    for (let si = 0; si < 6; si++){
+      const r = md.combined.rows[gi * 6 + si];
+      if (!r) continue;
+      const n = parseInt(r.size, 10);
+      const t = n === 20 ? r.sum : r.sum * 2;
+      teu += t;
+      if (r.size.endsWith('F')) full += t;
+      else empty += t;
+    }
+    return { teu, full, empty };
+  }
+  // 0=LOCAL 수입, 1=LOCAL 수출, 2=자T/S, 3=타T/S
+  const G0 = aggGroup(0), G1 = aggGroup(1), G2 = aggGroup(2), G3 = aggGroup(3);
+
+  const total = md.combined.totalTEU;
+  const tradeSub = G0.teu + G1.teu;  // 수출입 소계 = LOCAL(수입+수출)
+  const fullSub = md.combined.fullTEU;
+  const fullImp = G0.full;
+  const fullExp = G1.full;
+  const fullTs = G2.full + G3.full;
+  const fullOtherTs = G3.full;  // 타T/S FULL = "(타부두 환적물량)"
+  const emptySub = md.combined.emptyTEU;
+  const emptyImp = G0.empty;
+  const emptyExp = G1.empty;
+  const emptyTs = G2.empty + G3.empty;
+  const emptyOtherTs = G3.empty;
+  // 타부두 비중 = (타T/S 합) / 총계
+  const otherTsRatio = total > 0 ? (fullOtherTs + emptyOtherTs) / total : 0;
+
+  // 양식 14행 (R145~R158이 BPT 블록 + R159 타부두 비중)
+  const [y, m] = (monthKey || '').split('.');
+  const monLabel = m ? `${parseInt(m,10)}월` : '';
+
+  let html = `<tbody>
+    <tr class="terminal-head"><td class="lbl-l"><b>BPT</b></td><td></td></tr>
+    <tr><td></td><td class="lbl-l"><b>${monLabel}</b></td></tr>
+    <tr><td class="lbl-l">총 계</td><td class="num">${fmt(total)}</td></tr>
+    <tr><td class="lbl-l">수출입 소계</td><td class="num">${fmt(tradeSub)}</td></tr>
+    <tr class="sub-head"><td class="lbl-l">FULL 소계</td><td class="num">${fmt(fullSub)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">수 입</td><td class="num">${fmt(fullImp)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">수 출</td><td class="num">${fmt(fullExp)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">환 적</td><td class="num">${fmt(fullTs)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">(타부두 환적물량)</td><td class="num">${fmt(fullOtherTs)}</td></tr>
+    <tr class="sub-head"><td class="lbl-l">EMPTY 소계</td><td class="num">${fmt(emptySub)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">수 입</td><td class="num">${fmt(emptyImp)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">수 출</td><td class="num">${fmt(emptyExp)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">환 적</td><td class="num">${fmt(emptyTs)}</td></tr>
+    <tr><td class="lbl-l" style="padding-left:18px">(타부두 환적물량)</td><td class="num">${fmt(emptyOtherTs)}</td></tr>
+    <tr><td class="lbl-l">타부두 비중</td><td class="pct">${(otherTsRatio*100).toFixed(2)}%</td></tr>
+  </tbody>`;
+  tbody.innerHTML = html;
+}
+
+// ===== 탭 3: CSPD (코스코 그룹 양식) =====
+// BPT(신선대+감만) combined을 사이즈별·Laden/Empty·수입/수출/환적으로 분해
+// ===== CSPD (양식 그대로: 22행 × 11열) =====
+function renderCspdTable(tbody, combined){
+  if (!combined){
+    tbody.innerHTML = `<tr><td colspan="11" style="padding:30px;text-align:center;color:var(--muted)">BPT raw(신선대+감만) 둘 다 업로드 후 표시됩니다</td></tr>`;
+    return;
+  }
+  // VAN 집계 — 외무 컨테이너 트레이드별 × Laden/Empty × 사이즈
+  function vanByCat(gi, num, fmFilter){
+    // num: 20 / 40 / 45 / 48 / 53
+    let sum = 0;
+    for (let si = 0; si < 6; si++){
+      const r = combined.rows[gi * 6 + si];
+      if (!r) continue;
+      const n = parseInt(r.size, 10);
+      const fm = r.size.slice(-1);
+      if (fm !== fmFilter) continue;
+      if (n === num) sum += r.sum;
+    }
+    return sum;
+  }
+  function vanTS(num, fmFilter){
+    return vanByCat(2, num, fmFilter) + vanByCat(3, num, fmFilter);
+  }
+  // 외무 컨테이너 6행
+  const foreign = [
+    { trade: '进口 Import', fm: '重箱Laden', getter: (n) => vanByCat(0, n, 'F') },
+    { trade: '进口 Import', fm: '空箱Empty', getter: (n) => vanByCat(0, n, 'M') },
+    { trade: '出口 Export', fm: '重箱Laden', getter: (n) => vanByCat(1, n, 'F') },
+    { trade: '出口 Export', fm: '空箱Empty', getter: (n) => vanByCat(1, n, 'M') },
+    { trade: '中转箱Transhipment', fm: '重箱Laden', getter: (n) => vanTS(n, 'F') },
+    { trade: '中转箱Transhipment', fm: '空箱Empty', getter: (n) => vanTS(n, 'M') },
+  ];
+  const sizes = [20, 40, 45, 48, 53];
+
+  // 헤더 (R1-2)
+  let html = `<thead>
+    <tr class="cspd-head">
+      <th rowspan="2">码头类型<br>Terminal Type</th>
+      <th rowspan="2">货流/货类<br>Cargo Flow / Type</th>
+      <th rowspan="2"></th>
+      <th rowspan="2">箱型<br>Container Type</th>
+      <th colspan="5">箱尺寸 / Container Size</th>
+      <th rowspan="2">吞吐量<br>Unit</th>
+      <th rowspan="2">吞吐量<br>TEU</th>
+    </tr>
+    <tr class="cspd-head"><th>20'</th><th>40'</th><th>45'</th><th>48'</th><th>53'</th></tr>
+  </thead><tbody>`;
+
+  function rowCells(trade, fm, getter){
+    const v20 = getter(20);
+    const v40 = getter(40);
+    const v45 = getter(45);
+    const v48 = 0, v53 = 0;
+    const unit = v20 + v40 + v45 + v48 + v53;
+    const teu = v20 + (v40 + v45) * 2 + v48 * 2.4 + v53 * 2.65;
+    return { v20, v40, v45, v48, v53, unit, teu: Math.round(teu) };
+  }
+
+  // 1행 = R3 시작 (集装箱 / 外贸箱 / 进口 / 重箱)
+  // R3: 集装箱 | 外贸箱 | 进口 | 重箱 | 데이터
+  // R4: ( ) | ( ) | ( ) | 空箱 | 데이터
+  // ...
+  const foreignCells = foreign.map(r => ({ ...r, cells: rowCells(r.trade, r.fm, r.getter) }));
+  let foreignUnit = 0, foreignTeu = 0;
+  foreignCells.forEach(r => { foreignUnit += r.cells.unit; foreignTeu += r.cells.teu; });
+
+  // R3 (외무 시작) — 集装箱 rowspan 전체 (R3~R22 = 20행) / 外贸箱 rowspan 6
+  foreignCells.forEach((r, i) => {
+    const c = r.cells;
+    const cells = [];
+    if (i === 0) cells.push(`<td class="lbl-l merged" rowspan="20">集装箱<br>Container</td>`);
+    if (i === 0) cells.push(`<td class="lbl-l merged" rowspan="6">外贸箱<br>Foreign Trade</td>`);
+    if (i % 2 === 0) cells.push(`<td class="lbl-l merged" rowspan="2">${r.trade}</td>`);
+    cells.push(`<td class="lbl">${r.fm}</td>`);
+    cells.push(`<td class="num">${c.v20 ? fmt(c.v20) : ''}</td>`);
+    cells.push(`<td class="num">${c.v40 ? fmt(c.v40) : ''}</td>`);
+    cells.push(`<td class="num">${c.v45 ? fmt(c.v45) : ''}</td>`);
+    cells.push(`<td class="num">${c.v48 ? fmt(c.v48) : ''}</td>`);
+    cells.push(`<td class="num">${c.v53 ? fmt(c.v53) : ''}</td>`);
+    cells.push(`<td class="num"><b>${fmt(c.unit)}</b></td>`);
+    cells.push(`<td class="num"><b>${fmt(c.teu)}</b></td>`);
+    html += `<tr>${cells.join('')}</tr>`;
+  });
+
+  // 내무 (R9-14) — 데이터 없음, 0
+  const innerLabels = [
+    ['进口 Import','重箱Laden'], ['进口 Import','空箱Empty'],
+    ['出口 Export','重箱Laden'], ['出口 Export','空箱Empty'],
+    ['中转箱Transhipment','重箱Laden'], ['中转箱Transhipment','空箱Empty'],
+  ];
+  innerLabels.forEach((lbl, i) => {
+    const cells = [];
+    if (i === 0) cells.push(`<td class="lbl-l merged" rowspan="6">内贸箱<br>Domestic Trade</td>`);
+    if (i % 2 === 0) cells.push(`<td class="lbl-l merged" rowspan="2">${lbl[0]}</td>`);
+    cells.push(`<td class="lbl">${lbl[1]}</td>`);
+    for (let k = 0; k < 5; k++) cells.push(`<td class="num"></td>`);
+    cells.push(`<td class="num">0</td>`);
+    cells.push(`<td class="num">0</td>`);
+    html += `<tr>${cells.join('')}</tr>`;
+  });
+
+  // R15: 计费吞吐量 Revenue Throughput
+  const tot20 = foreign.reduce((s, r) => s + r.getter(20), 0);
+  const tot40 = foreign.reduce((s, r) => s + r.getter(40), 0);
+  const tot45 = foreign.reduce((s, r) => s + r.getter(45), 0);
+  html += `<tr class="ttl-row">
+    <td class="lbl-l" colspan="2">计费吞吐量<br>Revenue Throughput</td>
+    <td colspan="2"></td>
+    <td class="num"><b>${fmt(tot20)}</b></td>
+    <td class="num"><b>${fmt(tot40)}</b></td>
+    <td class="num"><b>${fmt(tot45)}</b></td>
+    <td class="num">0</td><td class="num">0</td>
+    <td class="num"><b>${fmt(foreignUnit)}</b></td>
+    <td class="num"><b>${fmt(foreignTeu)}</b></td>
+  </tr>`;
+  // R16: 操作吞吐量 Handling
+  html += `<tr>
+    <td class="lbl-l" colspan="2">操作吞吐量<br>Handling Throughput</td>
+    <td colspan="2"></td>
+    <td colspan="5"></td>
+    <td class="num"></td>
+    <td class="num"><b>${fmt(foreignTeu)}</b></td>
+  </tr>`;
+  // R17~18: COSCON / OOCL (사용자 입력)
+  html += `<tr><td class="lbl-l" colspan="2">COSCON吞吐量<br>COSCON Throughput</td><td colspan="9"></td></tr>`;
+  html += `<tr><td class="lbl-l" colspan="2">OOCL吞吐量<br>OOCL Throughput</td><td colspan="9"></td></tr>`;
+
+  // R19-22: 海铁联运 (Intermodal) — 빈 값
+  const intermodal = [['进口 Import','重箱Laden'], ['进口 Import','空箱Empty'], ['出口 Export','重箱Laden'], ['出口 Export','空箱Empty']];
+  intermodal.forEach((lbl, i) => {
+    const cells = [];
+    if (i === 0) cells.push(`<td class="lbl-l merged" rowspan="4">海铁联运箱<br>Intermodal</td>`);
+    if (i % 2 === 0) cells.push(`<td class="lbl-l merged" rowspan="2">${lbl[0]}</td>`);
+    cells.push(`<td class="lbl">${lbl[1]}</td>`);
+    for (let k = 0; k < 5; k++) cells.push(`<td class="num"></td>`);
+    cells.push(`<td class="num">0</td>`);
+    cells.push(`<td class="num">0</td>`);
+    html += `<tr>${cells.join('')}</tr>`;
+  });
+
+  html += `</tbody>`;
+  tbody.innerHTML = html;
+}
+
+// ===== 탭 4: 월초 선사별 — 6개 표 (양식 그대로) =====
+// 색상
+const C_HEAD = '#DAE3F3';   // theme4_0.80
+const C_DGT  = '#DBEEF4';   // theme8_0.80
+const C_GRP  = '#B7DEE8';   // theme8_0.60 (BPT의 CMA/APL)
+const C_WSL  = '#FCD5B5';   // theme9_0.60 (BPT의 WSL)
+
+// 6개 표 정의 — 양식 4월 기준 (선사 순서·매핑·색상 정확히)
+// map 종류:
+//   {type:'lookup', code:'XXX'}      — revenue[code].total
+//   {type:'sum',    codes:['A','B']} — 여러 코드 합
+//   {type:'fixed',  value:0}         — 수기 입력값 (보통 0)
+//   {type:'etc',    minus:[i1,i2]}   — 총합 - 위 행들의 합
+//   {type:'total'}                   — 전체 raw 합계
+const CARR6 = {
+  // ===== 표 1: 월초-선사별물량 (AK1:AL33) =====
+  // R3~R33 (31행 + '기타' 1행)
+  '월초-선사별물량': {
+    headerColor: C_HEAD,
+    rows: [
+      { code: 'SKR' }, { code: 'HAS' }, { code: 'KMD' }, { code: 'NSL' }, { code: 'DYS' },
+      { code: 'EAS' }, { code: 'POL' }, { code: 'PCL' }, { code: 'SIT' }, { code: 'WHL' },
+      { code: 'SNL' }, { code: 'DJS' },
+      { code: 'WSL', map: { type:'sum', codes:['WSL','SWL','MBF'] } },
+      { code: 'CKL' }, { code: 'TSL' }, { code: 'ONE' }, { code: 'YML' }, { code: 'IAL' },
+      { code: 'HHS' }, { code: 'KRC' },
+      { code: 'CMA', map: { type:'sum', codes:['CMA','APL'] } },
+      { code: 'PIL' }, { code: 'SML' }, { code: 'RCL' }, { code: 'DWS' }, { code: 'EMC' },
+      { code: 'HAD' }, { code: 'CCL' }, { code: 'ESL' }, { code: 'SLK' },
+      { code: '기타', map: { type:'etc' } },
+    ],
+  },
+  // ===== 표 2: BPT (AN1:AO43) =====
+  // R3~R42 (40행) + R43 합계
+  'BPT': {
+    headerColor: C_HEAD,
+    rows: [
+      { code: 'SKR' }, { code: 'HAS' }, { code: 'NSL' }, { code: 'DYS' }, { code: 'KMD' },
+      { code: 'EAS' }, { code: 'SIT' }, { code: 'POL' }, { code: 'WHL' }, { code: 'PCL' },
+      { code: 'SNL' }, { code: 'DJS' }, { code: 'CKL' },
+      { code: 'WSL', map: { type:'sum', codes:['WSL','SWL','MBF'] }, color: C_WSL },
+      { code: 'TSL' }, { code: 'YML' }, { code: 'ONE' }, { code: 'IAL' }, { code: 'HHS' },
+      { code: 'DWS' }, { code: 'KRC' }, { code: 'SML' },
+      { code: 'CMA', color: C_GRP }, { code: 'APL', color: C_GRP },
+      { code: 'HSL' }, { code: 'RCL' }, { code: 'PIL' }, { code: 'COS' }, { code: 'HAD' },
+      { code: 'EMC' }, { code: 'HMM' }, { code: 'CCL' }, { code: 'OOL' }, { code: 'TYS' },
+      { code: 'COH' }, { code: 'SLK' }, { code: 'SMH' }, { code: 'ZIM' }, { code: 'ESL' },
+      { code: '기타', map: { type:'etc' } },
+      { code: '합 계', map: { type:'total' }, bold: true },
+    ],
+  },
+  // ===== 표 3: CSPD (AR1:AS16) =====
+  // R3~R16 (14행)
+  'CSPD': {
+    headerColor: C_HEAD,
+    rows: [
+      { code: 'cos', map: { type:'lookup', code:'COS' } },
+      { code: 'ool', map: { type:'lookup', code:'OOL' } },
+      { code: 'MSC', map: { type:'lookup', code:'MSC' } },
+      { code: 'cma', map: { type:'sum', codes:['CMA','APL'] } },
+      { code: 'msc', map: { type:'fixed', value:0 } },
+      { code: '하팍', map: { type:'lookup', code:'HLC' } },
+      { code: 'one', map: { type:'lookup', code:'ONE' } },
+      { code: 'emc', map: { type:'lookup', code:'EMC' } },
+      { code: 'yml', map: { type:'lookup', code:'YML' } },
+      { code: 'pil', map: { type:'lookup', code:'PIL' } },
+      { code: 'zim', map: { type:'lookup', code:'ZIM' } },
+      { code: 'hmm', map: { type:'lookup', code:'HMM' } },
+      { code: 'whl', map: { type:'lookup', code:'WHL' } },
+      { code: 'kmd', map: { type:'lookup', code:'KMD' } },
+    ],
+  },
+  // ===== 표 4: 월초-단가증감-선사별 (AU1:AV23) =====
+  // R3~R23 (21행)
+  '월초-단가증감-선사별': {
+    headerColor: C_HEAD,
+    rows: [
+      { code: 'SKR' }, { code: 'HAS' },
+      { code: '소계', map: { type:'sum', codes:['SKR','HAS'] }, color: C_DGT, noAccum: true },
+      { code: 'NSL/DYS', map: { type:'sum', codes:['NSL','DYS'] } },
+      { code: 'KMD' }, { code: 'EAS' }, { code: 'POL' }, { code: 'PCL' }, { code: 'SIT' },
+      { code: 'SNL' }, { code: 'DJS' },
+      { code: 'WSL', map: { type:'sum', codes:['WSL','SWL','SWI'] } },
+      { code: 'CKL' }, { code: 'TSL' }, { code: 'ONE' }, { code: 'YML' },
+      { code: 'SFK', map: { type:'sum', codes:['HHS'] } },
+      { code: 'CMA', map: { type:'sum', codes:['CMA','APL'] } },
+      { code: 'DWS', map: { type:'sum', codes:['DWS'] } },
+      { code: 'HMM' },
+      { code: '기타', map: { type:'etc' } },
+    ],
+  },
+  // ===== 표 5: DGT (AY1:AZ42) =====
+  // R3~R42 (40행) — 모든 선사 컬럼 = C_DGT 배경색
+  'DGT': {
+    headerColor: C_HEAD,
+    codeColumnColor: C_DGT,
+    rows: [
+      { code: 'SKR' }, { code: 'HAS' }, { code: 'KMD' }, { code: 'NSL' }, { code: 'EAS' },
+      { code: 'DYS' }, { code: 'POL' }, { code: 'PCL' }, { code: 'SIT' }, { code: 'SNL' },
+      { code: 'DJS' }, { code: 'WHL' }, { code: 'WSL' }, { code: 'CKL' }, { code: 'TSL' },
+      { code: 'ONE' }, { code: 'YML' }, { code: 'IAL' }, { code: 'HHS' }, { code: 'PIL' },
+      { code: 'CMA' }, { code: 'KRC' }, { code: 'HSL' }, { code: 'SML' }, { code: 'RCL' },
+      { code: 'COS' }, { code: 'DWS' }, { code: 'EMC' }, { code: 'HAD' }, { code: 'HMM' },
+      { code: 'SMH' }, { code: 'OOL' }, { code: 'TYS' }, { code: 'ESL' }, { code: 'SLK' },
+      { code: 'COH' }, { code: 'ZIM' }, { code: 'APL' }, { code: 'CCL' },
+      { code: 'etc*', map: { type:'etc' } },
+    ],
+  },
+};
+
+// 표 6 (BB3:BD12) — 사용자 양식의 정적 순위·선사
+const CARR6_TOP = {
+  headerColor: C_HEAD,
+  rows: [
+    { rank: 1, code: 'SKR' }, { rank: 2, code: 'HAS' }, { rank: 4, code: 'KMD' },
+    { rank: 3, code: 'NSL' }, { rank: 6, code: 'DYS' }, { rank: 7, code: 'POL' },
+    { rank: 5, code: 'DJS' }, { rank: 8, code: 'PCL' }, { rank: 9, code: 'CKL' },
+    { rank: 10, code: '기타', map: { type:'etc' } },
+  ],
+};
+
+// revenue에서 코드로 total lookup
+function lookupTotal(revenue, code){
+  if (!revenue) return 0;
+  const c = revenue.find(x => x.code === code);
+  return c ? (c.total || 0) : 0;
+}
+
+// 한 행의 값 계산
+function computeRow(row, revenue, totalAll, accumulated){
+  const m = row.map || { type:'lookup', code: row.code };
+  if (m.type === 'lookup') return lookupTotal(revenue, m.code);
+  if (m.type === 'sum') return m.codes.reduce((s,c) => s + lookupTotal(revenue, c), 0);
+  if (m.type === 'fixed') return m.value || 0;
+  if (m.type === 'total') return totalAll;
+  if (m.type === 'etc') return totalAll - accumulated;
+  return 0;
+}
+
+function renderCarr6Table(tbody, def, revenue, includeSum2Col){
+  const totalAll = revenue ? revenue.reduce((s,c) => s + (c.total||0), 0) : 0;
+  // 헤더 (양식: R1=영역명 병합, R2=빈 — 실제 데이터는 R3부터 시작)
+  // 사용 편의: 2컬럼 (선사 / 물량). 표 6은 3컬럼 (순위/선사/물량)
+  const cols = includeSum2Col ? 3 : 2;
+  let html = '<thead>';
+  if (cols === 3){
+    html += `<tr><th style="width:48px">순위</th><th>선사</th><th>물량</th></tr>`;
+  } else {
+    html += `<tr><th>선사</th><th>물량</th></tr>`;
+  }
+  html += '</thead><tbody>';
+
+  let acc = 0;
+  let lastVal = 0;
+  def.rows.forEach(r => {
+    const v = computeRow(r, revenue, totalAll, acc);
+    // etc/total/noAccum 행은 누적에서 제외
+    const skipAccum = r.noAccum || (r.map && (r.map.type === 'etc' || r.map.type === 'total'));
+    if (!skipAccum) acc += v;
+    lastVal = v;
+    const codeColor = r.color || def.codeColumnColor || '';
+    const codeStyle = codeColor ? `background:${codeColor}` : '';
+    const valStyle = (r.bold) ? 'font-weight:700' : '';
+    if (cols === 3){
+      html += `<tr>
+        <td class="num">${r.rank || ''}</td>
+        <td class="lbl" style="${codeStyle}">${r.code}</td>
+        <td class="num" style="${valStyle}">${fmt(v)}</td>
+      </tr>`;
+    } else {
+      html += `<tr>
+        <td class="lbl" style="${codeStyle}">${r.code}</td>
+        <td class="num" style="${valStyle}">${fmt(v)}</td>
+      </tr>`;
+    }
+  });
+  html += '</tbody>';
+  tbody.innerHTML = html;
+}
+
+// 합 계/소계 행이 raw에 잘못 들어간 경우 필터 (옛 Supabase 데이터 호환)
+function cleanRevenue(revenue){
+  if (!revenue) return revenue;
+  return revenue.filter(c => {
+    if (!c || !c.code) return false;
+    const lc = String(c.code).trim().toLowerCase().replace(/\s+/g, '');
+    return !['합계','total','sum','계','소계'].includes(lc);
+  });
+}
+
+function renderAllCarr6(revenue){
+  const clean = cleanRevenue(revenue);
+  renderCarr6Table(document.getElementById('tblCarr1'), CARR6['월초-선사별물량'], clean, false);
+  renderCarr6Table(document.getElementById('tblCarr2'), CARR6['BPT'], clean, false);
+  renderCarr6Table(document.getElementById('tblCarr3'), CARR6['CSPD'], clean, false);
+  renderCarr6Table(document.getElementById('tblCarr4'), CARR6['월초-단가증감-선사별'], clean, false);
+  renderCarr6Table(document.getElementById('tblCarr5'), CARR6['DGT'], clean, false);
+  renderCarr6Table(document.getElementById('tblCarr6'), CARR6_TOP, clean, true);
+}
+
+function showNoData(msg){
+  document.getElementById('calcContent').style.display = 'none';
+  document.getElementById('calcNoData').style.display = 'block';
+  document.getElementById('calcNoDataMsg').innerHTML = msg;
+}
+function showContent(){
+  document.getElementById('calcContent').style.display = 'block';
+  document.getElementById('calcNoData').style.display = 'none';
+}
+
+function isMonthFilled(d){
+  return d && (d.sinseondae || d.gamman || d.combined);
+}
+
+function switchTab(tabName){
+  document.querySelectorAll('.calc-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+  document.querySelectorAll('.calc-tab-panel').forEach(p => {
+    p.style.display = (p.dataset.panel === tabName) ? '' : 'none';
+  });
+}
+
+(async function init(){
+  let result;
+  try { result = await loadAllData(); }
+  catch (e){ showNoData(`<b style="color:#991b1b">⚠ Supabase 오류:</b> ${e.message||e}`); return; }
+  if (!result || !result.data){
+    showNoData('아직 저장된 데이터가 없습니다.<br>관리자 사이드패널에서 raw 파일들을 업로드해주세요.');
+    return;
+  }
+  const allData = result.data;
+  const bptData = allData.bptData || {};
+  const yearlyTerminals = allData.yearlyTerminals || {};
+
+  // 사용 가능 연·월 통합 — bptData(YYYY.MM) + yearlyTerminals(YYYY)
+  const yearMonths = {};
+  Object.keys(bptData).forEach(k => {
+    if (!isMonthFilled(bptData[k])) return;
+    const [y, m] = k.split('.');
+    if (!yearMonths[y]) yearMonths[y] = new Set();
+    yearMonths[y].add(parseInt(m,10));
+  });
+  // yearlyTerminals에 있는 연도도 추가 (월별 가용성은 port.total.monthly 기반)
+  Object.keys(yearlyTerminals).forEach(y => {
+    const yt = yearlyTerminals[y];
+    if (!yt || !yt.port || !yt.port.total || !yt.port.total.monthly) return;
+    if (!yearMonths[y]) yearMonths[y] = new Set();
+    yt.port.total.monthly.forEach((v, i) => { if (v > 0) yearMonths[y].add(i + 1); });
+  });
+  Object.keys(yearMonths).forEach(y => { yearMonths[y] = [...yearMonths[y]].sort((a,b)=>a-b); });
+
+  const years = Object.keys(yearMonths).sort();
+  if (!years.length){
+    showNoData('저장된 월 데이터가 없습니다.');
+    return;
+  }
+
+  const yearSel = document.getElementById('calcYearSelect');
+  years.forEach(y => {
+    const opt = document.createElement('option');
+    opt.value = y; opt.textContent = `${y}년`;
+    yearSel.appendChild(opt);
+  });
+  yearSel.value = years[years.length - 1];
+
+  const monthSel = document.getElementById('calcMonthSelect');
+  function refillMonthSelect(){
+    const yr = yearSel.value;
+    monthSel.innerHTML = '';
+    (yearMonths[yr] || []).forEach(mi => {
+      const opt = document.createElement('option');
+      opt.value = String(mi);
+      opt.textContent = `${mi}월`;
+      monthSel.appendChild(opt);
+    });
+    monthSel.selectedIndex = monthSel.options.length - 1;
+  }
+  refillMonthSelect();
+
+  function renderAll(){
+    const yr = yearSel.value;
+    const mi = parseInt(monthSel.value, 10);
+    const key = `${yr}.${String(mi).padStart(2,'0')}`;
+    const md = bptData[key];
+    document.getElementById('calcMeta').textContent =
+      `${key} · 마지막 갱신 ${result.updatedAt ? new Date(result.updatedAt).toLocaleString('ko-KR') : '?'}`;
+    showContent();
+
+    // 탭 1: 부두별
+    document.getElementById('sinSub').textContent = key;
+    document.getElementById('gamSub').textContent = key;
+    document.getElementById('comSub').textContent = key;
+    if (md){
+      renderBerthTable(document.getElementById('tblSin'), md.sinseondae);
+      renderBerthTable(document.getElementById('tblGam'), md.gamman);
+      renderCombinedTable(document.getElementById('tblCom'), md.combined);
+    } else {
+      document.getElementById('tblSin').innerHTML = `<tr><td colspan="6" style="padding:20px;text-align:center;color:var(--muted)">${key} 데이터 없음</td></tr>`;
+      document.getElementById('tblGam').innerHTML = `<tr><td colspan="6" style="padding:20px;text-align:center;color:var(--muted)">${key} 데이터 없음</td></tr>`;
+      document.getElementById('tblCom').innerHTML = `<tr><td colspan="8" style="padding:20px;text-align:center;color:var(--muted)">${key} 데이터 없음</td></tr>`;
+    }
+
+    // 탭 2: 터미널별 취합
+    document.getElementById('termHorzSub').textContent = key;
+    document.getElementById('termSub').textContent = key;
+    renderTermsHorzTable(document.getElementById('tblTermsHorz'), md);
+    renderTerminalsTable(document.getElementById('tblTerminals'), md, key);
+
+    // 탭 3: CSPD
+    document.getElementById('cspdSub').textContent = key;
+    renderCspdTable(document.getElementById('tblCspd'), md ? md.combined : null);
+
+    // 탭 4: 월초 선사별 (6개 표)
+    document.getElementById('carrSub').textContent = `${key} · 4월 양식 기준`;
+    renderAllCarr6(md ? md.revenue : null);
+  }
+
+  yearSel.addEventListener('change', () => { refillMonthSelect(); renderAll(); });
+  monthSel.addEventListener('change', renderAll);
+
+  // 탭 전환
+  document.querySelectorAll('.calc-tab').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

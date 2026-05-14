@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>로그인 — 부산항 물량 대시보드</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<style>
+.login-wrap {
+  max-width: 380px;
+  margin: 80px auto;
+  padding: 36px 32px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(0,0,0,.06);
+}
+.login-title {
+  font-size: 22px;
+  font-weight: 800;
+  margin: 0 0 4px;
+  color: var(--text);
+  letter-spacing: -.3px;
+}
+.login-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 24px;
+}
+.login-field { margin-bottom: 14px; }
+.login-field label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.login-field input {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--text);
+  font-family: inherit;
+}
+.login-field input:focus {
+  outline: 2px solid var(--primary-light);
+  outline-offset: 1px;
+  border-color: var(--primary);
+}
+.login-btn {
+  width: 100%;
+  padding: 11px;
+  background: var(--primary);
+  color: #fff;
+  border: 0;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-top: 6px;
+}
+.login-btn:hover { background: var(--primary-light); color: var(--text); }
+.login-btn:disabled { opacity: .6; cursor: not-allowed; }
+.login-err {
+  display: none;
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-top: 12px;
+}
+.login-err.show { display: block; }
+.login-footer {
+  margin-top: 20px;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.6;
+}
+.login-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 22px;
+  border-bottom: 1px solid var(--border);
+}
+.login-tab {
+  flex: 1;
+  padding: 9px 0;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  font-family: inherit;
+}
+.login-tab.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+.login-ok {
+  display: none;
+  background: #f0fdf4;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-top: 12px;
+  line-height: 1.5;
+}
+.login-ok.show { display: block; }
+.signup-only { display: none; }
+body.mode-signup .signup-only { display: block; }
+body.mode-signup .login-only { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <div class="login-wrap">
+    <h1 class="login-title">부산항 물량 대시보드</h1>
+    <p class="login-sub" id="loginSub">로그인이 필요합니다</p>
+
+    <div class="login-tabs" role="tablist">
+      <button type="button" class="login-tab active" data-mode="login" role="tab">로그인</button>
+      <button type="button" class="login-tab" data-mode="signup" role="tab">회원가입</button>
+    </div>
+
+    <form id="loginForm">
+      <div class="login-field signup-only">
+        <label for="name">성함</label>
+        <input id="name" type="text" autocomplete="name" placeholder="홍길동">
+      </div>
+      <div class="login-field signup-only">
+        <label for="department">부서명</label>
+        <input id="department" type="text" autocomplete="organization" placeholder="예: 영업팀, 운영팀, 보안팀">
+      </div>
+      <div class="login-field">
+        <label for="email"><span class="login-only">이메일</span><span class="signup-only">아이디 (이메일)</span></label>
+        <input id="email" type="email" required autocomplete="email" autofocus>
+      </div>
+      <div class="login-field">
+        <label for="password">비밀번호<span class="signup-only" style="font-weight:400;color:var(--muted);font-size:11px;"> · 6자 이상</span></label>
+        <input id="password" type="password" required autocomplete="current-password" minlength="6">
+      </div>
+      <button type="submit" class="login-btn" id="btnLogin">로그인</button>
+      <div class="login-err" id="loginErr"></div>
+      <div class="login-ok" id="loginOk"></div>
+    </form>
+
+    <div class="login-footer">
+      BPTC 영업팀 내부용 · 외부 유출 금지<br>
+      <span class="signup-only">⚠ 가입 후 <b>관리자 승인</b>이 있어야 사용 가능합니다.</span>
+    </div>
+  </div>
+</main>
+
+<script>
+// 이미 로그인된 상태면 메인 허브로 — 단, pending 세션은 정리 후 로그인 폼 다시 표시
+(async function checkExisting(){
+  const info = await getSessionInfo();
+  if (!info) return;
+  if (info.role === 'pending'){
+    // 승인 안 된 세션이 살아있는 경우 → 정리만 하고 폼 보여주기
+    try { await sb.auth.signOut(); } catch (e) {}
+    if (typeof clearAuthStorage === 'function') clearAuthStorage();
+    return;
+  }
+  location.replace('index.html');
+})();
+
+// 로그인/회원가입 탭 토글
+let currentMode = 'login';
+const tabs = document.querySelectorAll('.login-tab');
+const btn = document.getElementById('btnLogin');
+const sub = document.getElementById('loginSub');
+const errBox = document.getElementById('loginErr');
+const okBox = document.getElementById('loginOk');
+const pwInput = document.getElementById('password');
+tabs.forEach(t => t.addEventListener('click', () => {
+  currentMode = t.dataset.mode;
+  tabs.forEach(x => x.classList.toggle('active', x === t));
+  document.body.classList.toggle('mode-signup', currentMode === 'signup');
+  btn.textContent = currentMode === 'signup' ? '회원가입' : '로그인';
+  sub.textContent = currentMode === 'signup' ? '새 계정을 만듭니다' : '로그인이 필요합니다';
+  pwInput.setAttribute('autocomplete', currentMode === 'signup' ? 'new-password' : 'current-password');
+  errBox.classList.remove('show');
+  okBox.classList.remove('show');
+}));
+
+document.getElementById('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  errBox.classList.remove('show');
+  okBox.classList.remove('show');
+  btn.disabled = true;
+  const email = document.getElementById('email').value.trim();
+  const password = document.getElementById('password').value;
+  const name = document.getElementById('name').value.trim();
+  const department = document.getElementById('department').value.trim();
+
+  try {
+    if (currentMode === 'signup'){
+      if (!name){ throw new Error('성함을 입력해주세요.'); }
+      if (!department){ throw new Error('부서명을 입력해주세요.'); }
+      btn.textContent = '가입 신청 중...';
+      const { data, error } = await sb.auth.signUp({
+        email,
+        password,
+        options: { data: {
+          name,
+          department,
+          role: 'pending',          // 승인 전 대기
+          requested_at: new Date().toISOString(),
+        } },
+      });
+      if (error) throw error;
+      // 가입 후 자동 세션이 잡혀도 pending이라 auth-guard가 차단 화면을 띄움
+      // 사용자에게는 명시적으로 승인 대기임을 알린다
+      // (이메일 confirm 옵션 켜져 있으면 data.session이 null로 옴 → 같은 안내)
+      okBox.innerHTML = '✅ <b>가입 신청 완료</b><br>'
+        + '성함: <b>' + name + '</b> · 부서: <b>' + department + '</b><br>'
+        + '관리자가 승인하면 대시보드를 사용할 수 있습니다.<br>'
+        + '<span style="font-size:11.5px;color:var(--muted)">승인되면 별도 안내 없이 로그인하시면 바로 사용 가능합니다.</span>';
+      okBox.classList.add('show');
+      // 자동 세션은 명시적으로 종료해서 가입 직후 대시보드에 안 들어가게
+      try { await sb.auth.signOut(); } catch (e) {}
+      btn.disabled = false;
+      btn.textContent = '회원가입';
+      // 폼 초기화
+      document.getElementById('password').value = '';
+    } else {
+      btn.textContent = '로그인 중...';
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      const info = await getSessionInfo();
+      if (!info) throw new Error('세션 정보를 가져올 수 없습니다.');
+      location.replace('index.html');
+    }
+  } catch (err) {
+    const msg = err.message || '알 수 없는 오류';
+    // 자주 나오는 영어 에러 한국어로 친절히
+    let nice = msg;
+    if (/Invalid login credentials/i.test(msg)) nice = '이메일 또는 비밀번호가 올바르지 않습니다.';
+    else if (/Email not confirmed/i.test(msg)) nice = '이메일 인증이 아직 안 됐습니다. 가입 시 받은 메일의 링크를 확인해주세요.';
+    else if (/User already registered/i.test(msg)) nice = '이미 가입된 이메일입니다. 로그인 탭으로 전환해 주세요.';
+    else if (/Password should be at least/i.test(msg)) nice = '비밀번호는 6자 이상이어야 합니다.';
+    errBox.textContent = (currentMode === 'signup' ? '가입 실패: ' : '로그인 실패: ') + nice;
+    errBox.classList.add('show');
+    btn.disabled = false;
+    btn.textContent = currentMode === 'signup' ? '회원가입' : '로그인';
+  }
+});
+</script>
+</body>
+</html>

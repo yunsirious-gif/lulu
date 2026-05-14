@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>부산항 물동량 현황 — 부산항 물량 대시보드</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script src="theme.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>부산항 컨테이너 터미널 물량 대시보드</h1>
+  <div class="meta">단위: TEU · 2017~2026 다년도 · BPT 자사 + 8개 타터미널</div>
+</header>
+<nav class="nav">
+  <a href="index.html" class="nav-home">↩ 메인</a>
+  <a href="port.html" class="active">홈</a>
+  <a href="monthly.html">월별 보기</a>
+  <a href="carrier.html">선사별 보기</a>
+  <a href="service.html">서비스별 보기</a>
+</nav>
+<main>
+  <div id="errBanner"></div>
+
+  <!-- ===== 보고서 양식 ===== -->
+  <section class="report" id="reportSection">
+    <div class="report-header">
+      <div>
+        <h2 class="doc-title">부산항 물동량 현황 보고</h2>
+        <div class="doc-sub" id="reportSub">2025년 연간 누계 (1월~12월)</div>
+      </div>
+      <div class="issuer">
+        <div id="reportDate">발행: —</div>
+        <div>BPT 영업팀</div>
+      </div>
+    </div>
+    <div class="report-body">
+
+      <div class="report-section">
+        <h3 class="section-title">
+          <span>1. 부산항 종합</span>
+          <span class="unit">단위 : TEU</span>
+        </h3>
+        <div class="report-summary" id="reportSummary"></div>
+      </div>
+
+      <div class="report-section">
+        <h3 class="section-title">
+          <span>2. 터미널별 물량 — 전년 동기 대비</span>
+          <span class="unit" id="thUnit">단위 : K-TEU</span>
+        </h3>
+
+        <div class="horiz-block">
+          <div class="block-title">(1) 터미널별 물량</div>
+          <div class="table-scroll">
+            <table class="report-table horiz" id="reportHorizTotal">
+              <thead>
+                <tr id="horizHeadTotal"></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="horiz-block">
+          <div class="block-title">(2) 터미널별 수출입</div>
+          <div class="table-scroll">
+            <table class="report-table horiz" id="reportHorizTrade">
+              <thead>
+                <tr id="horizHeadTrade"></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="horiz-block">
+          <div class="block-title">(3) 터미널별 T/S</div>
+          <div class="table-scroll">
+            <table class="report-table horiz" id="reportHorizTs">
+              <thead>
+                <tr id="horizHeadTs"></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="report-note">※ A = 당기 누계, B = 전년 동기 누계. 북항 소계 = BPT + HKT(HBCT). 신항 소계 = DPWB(前 PNC) + HJNC + HPNT + PNIT + BNCT + BCT + DGT (7개). 합계 = 부산항 9개 컨 전용 터미널.</div>
+      </div>
+
+      <div class="report-section">
+        <h3 class="section-title">
+          <span>3. BPT (자사) — 월별 물량 + 전년 동기 비교</span>
+          <span class="unit">단위 : TEU</span>
+        </h3>
+        <div class="table-scroll">
+          <table class="report-table" id="reportBptMonthly">
+            <thead>
+              <tr id="reportBptMonthlyHead"></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="report-note">※ 계 = 수입 + 수출 + T/S + EMPTY = BPT 총계. EMPTY는 EMPTY 컨테이너 수출입만(EMPTY 환적은 T/S에 포함).</div>
+      </div>
+
+      <div class="report-section">
+        <h3 class="section-title">
+          <span>4. 부산항 장기 시계열 — 동기 대비</span>
+          <span class="unit" id="yearlyUnitLabel">단위 : 천 TEU · 동기 누계</span>
+        </h3>
+        <div class="chart-box short"><canvas id="chartYearlyTrend"></canvas></div>
+        <div class="report-note" id="yearlyTrendNote">※ 매 연도 1~N월(현재 진행 연도 가용월) 누계로 통일한 동기 비교. 2019년 이전은 신항만 집계 (북항 분리 운영기).</div>
+      </div>
+
+    </div>
+  </section>
+
+  <div class="analytics-head">
+    <h2 style="margin:0">📊 물량 분석</h2>
+    <div class="year-picker">
+      <label for="yearSelect">연도</label>
+      <select id="yearSelect"></select>
+      <span class="range-sep">·</span>
+      <label for="monthFrom">기간</label>
+      <input type="number" id="monthFrom" min="1" max="12" value="1"> 월
+      <span class="range-sep">~</span>
+      <input type="number" id="monthTo" min="1" max="12" value="12"> 월
+      <button id="resetRange" class="toggle" type="button">전체</button>
+      <button id="ytdRange" class="toggle" type="button" title="연초부터 가용 마지막 월까지">YTD</button>
+      <span id="yearMeta" class="year-meta"></span>
+    </div>
+  </div>
+  <div class="kpi-grid" id="kpi-grid"></div>
+
+  <div class="card">
+    <h3>9개 터미널 누계 (TEU)</h3>
+    <div class="chart-box tall"><canvas id="chartTotalBar"></canvas></div>
+  </div>
+
+
+</main>
+<footer class="footer">
+  자료: 신선대감만터미널 영업팀 / Generated 2026-05-07 / workmate
+</footer>
+<script src="data.js"></script>
+<script>
+window.addEventListener('error', e => {
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 페이지 렌더링 중 오류가 발생했습니다.</b><br>' + (e.message||'') + '<br><small>브라우저 콘솔(F12)에서 자세한 오류를 확인해주세요.</small>'; }
+});
+if (typeof Chart === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 차트 라이브러리(Chart.js)가 로드되지 않았습니다.</b><br>vendor/chart.umd.min.js 경로를 확인해주세요.'; }
+}
+if (typeof DATA === 'undefined'){
+  const b = document.getElementById('errBanner');
+  if (b){ b.classList.add('show'); b.innerHTML = '<b>⚠ 데이터(data.js)가 로드되지 않았습니다.</b><br>data.js 파일이 같은 폴더에 있는지 확인해주세요.'; }
+} else {
+// Supabase 캐시 적용 + 백그라운드 fetch
+applyCachedDashboardData();
+fetchDashboardDataIfNeeded();
+
+const fmt = n => Number(n).toLocaleString('ko-KR');
+const fmtPct = n => (n*100).toFixed(2) + '%';
+const fmtPctP = n => (n>0?'+':'') + n.toFixed(2) + 'p';
+
+// ===== 차트 인라인 라벨 plugin =====
+// stacked 막대 각 segment 안에 텍스트 표시 (예: "298K (12.3%)")
+const segLabelPlugin = {
+  id: 'segLabel',
+  afterDatasetsDraw(chart, args, opts) {
+    if (!opts || !opts.enabled) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    chart.data.datasets.forEach((ds, dsi) => {
+      if (ds.type === 'line') return;
+      const meta = chart.getDatasetMeta(dsi);
+      if (meta.hidden) return;
+      meta.data.forEach((bar, i) => {
+        const v = ds.data[i];
+        if (v == null || v === 0) return;
+        const text = opts.format ? opts.format(v, ds, i, chart) : String(v);
+        if (!text) return;
+        const props = bar.getProps(['x','y','base','horizontal'], true);
+        const segH = Math.abs(props.base - props.y);
+        if (segH < 14) return; // 너무 작으면 표시 안 함
+        const cx = props.x;
+        const cy = (props.y + props.base) / 2;
+        ctx.font = opts.font || 'bold 10.5px system-ui, "Pretendard", sans-serif';
+        ctx.fillStyle = opts.color || '#fff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, cx, cy);
+      });
+    });
+    ctx.restore();
+  }
+};
+
+// 막대 (또는 stack) 위에 합계 라벨 표시
+const topTotalPlugin = {
+  id: 'topTotal',
+  afterDatasetsDraw(chart, args, opts) {
+    if (!opts || !opts.enabled) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    const labels = chart.data.labels || [];
+    labels.forEach((_, i) => {
+      let total = 0, topY = Infinity, x = 0, hasBar = false;
+      chart.data.datasets.forEach((ds, dsi) => {
+        if (ds.type === 'line') return;
+        const meta = chart.getDatasetMeta(dsi);
+        if (meta.hidden) return;
+        const bar = meta.data[i];
+        if (!bar) return;
+        const v = ds.data[i];
+        if (v == null) return;
+        total += v;
+        const props = bar.getProps(['x','y'], true);
+        if (props.y < topY) topY = props.y;
+        x = props.x;
+        hasBar = true;
+      });
+      if (!hasBar || total <= 0) return;
+      const text = opts.format ? opts.format(total, i, chart) : String(total);
+      ctx.font = opts.font || 'bold 11px system-ui, "Pretendard", sans-serif';
+      ctx.fillStyle = opts.color || '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(text, x, topY - 4);
+    });
+    ctx.restore();
+  }
+};
+
+// 라인 차트의 각 포인트 위에 값 표시
+const linePointLabelPlugin = {
+  id: 'linePointLabel',
+  afterDatasetsDraw(chart, args, opts) {
+    if (!opts || !opts.enabled) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    chart.data.datasets.forEach((ds, dsi) => {
+      if (ds.type !== 'line') return;
+      const meta = chart.getDatasetMeta(dsi);
+      if (meta.hidden) return;
+      meta.data.forEach((pt, i) => {
+        const v = ds.data[i];
+        if (v == null) return;
+        const text = opts.format ? opts.format(v, ds, i, chart) : String(v);
+        if (!text) return;
+        const props = pt.getProps(['x','y'], true);
+        ctx.font = opts.font || 'bold 10px system-ui, "Pretendard", sans-serif';
+        ctx.fillStyle = opts.color || ds.borderColor || '#0f172a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(text, props.x, props.y - 8);
+      });
+    });
+    ctx.restore();
+  }
+};
+
+Chart.register(segLabelPlugin, topTotalPlugin, linePointLabelPlugin);
+
+// ===== 보고서 양식 채우기 (다년도 / 최신 YTD 기준) =====
+// latestReport 동적 재계산 — admin이 업로드한 최신 yearlyTerminals 기반
+(function recalcLatestReport(){
+  const yt = DATA.yearlyTerminals;
+  if (!yt) return;
+  const years = Object.keys(yt).map(Number).filter(y => !isNaN(y)).sort((a,b)=>b-a);
+  if (!years.length) return;
+  const curY = years[0];
+  const priorY = curY - 1;
+  const curData = yt[curY];
+  if (!curData || !curData.port || !curData.port.total || !curData.port.total.monthly) return;
+  const curMonthly = curData.port.total.monthly;
+  let N = 0;
+  for (let i = 0; i < curMonthly.length; i++) if (curMonthly[i] > 0) N = i + 1;
+  if (N === 0) return;
+  const priorData = yt[priorY];
+  if (!priorData || !priorData.port) return;  // 전년도 비교 불가 → 정적 fallback 유지
+  const sumN = (arr) => arr.slice(0, N).reduce((a,b)=>a+(b||0), 0);
+  const PORT_KEYS = ['total','tradeSub','fullSub','fullImp','fullExp','fullTs','emptySub','emptyImp','emptyExp','emptyTs','tsTotal'];
+  const snap = (port) => {
+    const o = {};
+    PORT_KEYS.forEach(k => { o[k] = (port[k] && port[k].monthly) ? sumN(port[k].monthly) : 0; });
+    return o;
+  };
+  const snapTerminals = (terms) => {
+    if (!terms) return {};
+    const out = {};
+    Object.entries(terms).forEach(([code, t]) => { out[code] = snap(t); });
+    return out;
+  };
+  const label = N === 12 ? `${curY}년 연간 누계 (1월~12월)` : `${curY}년 1~${N}월 누계`;
+  const priorLabel = N === 12 ? `${priorY}년 연간 누계 (1월~12월)` : `${priorY}년 1~${N}월 누계`;
+  DATA.latestReport = {
+    year: curY,
+    monthsAvailable: N,
+    label, priorYear: priorY, priorLabel,
+    portCurrent: snap(curData.port),
+    portPrior: snap(priorData.port),
+    terminalsCurrent: snapTerminals(curData.terminals),
+    terminalsPrior: snapTerminals(priorData.terminals),
+  };
+})();
+
+try { (function fillReport(){
+  const today = new Date();
+  const yy = String(today.getFullYear()).slice(2);
+  const mm = String(today.getMonth()+1).padStart(2,'0');
+  const dd = String(today.getDate()).padStart(2,'0');
+  document.getElementById('reportDate').textContent = `발행: ${yy}.${mm}.${dd}`;
+
+  const lr = DATA.latestReport;
+  const N = lr.monthsAvailable;
+  const curY = lr.year;
+  const priorY = lr.priorYear;
+
+  // 헤더 부제 갱신
+  document.getElementById('reportSub').textContent = `${lr.label} · 전년 동기 대비`;
+
+  const cur = lr.portCurrent;
+  const pri = lr.portPrior;
+  const dayCount = (function(){
+    const days = [31, (curY%4===0?29:28), 31,30,31,30,31,31,30,31,30,31];
+    return days.slice(0, N).reduce((a,b)=>a+b, 0);
+  })();
+
+  // === 1. 부산항 종합 ===
+  const pct = (a,b) => b>0 ? (a/b - 1) : 0;
+  const arrow = (v) => v >= 0 ? '▲' : '▼';
+  const cls = (v) => v >= 0 ? 'up' : 'down';
+  const totalDiff = pct(cur.total, pri.total);
+  const tradeDiff = pct(cur.tradeSub, pri.tradeSub);
+  const tsDiff = pct(cur.tsTotal, pri.tsTotal);
+
+  const bptCur = lr.terminalsCurrent.BPT;
+  const bptPri = lr.terminalsPrior.BPT;
+  const bptDiff = pct(bptCur.total, bptPri.total);
+
+  const summary = [
+    {label:'부산항 누계 (A)', value: fmt(Math.round(cur.total)), sub: lr.label},
+    {label:'전년 동기 (B)', value: fmt(Math.round(pri.total)), sub: lr.priorLabel},
+    {label:'증감 (A/B)', value: `${arrow(totalDiff)} ${(totalDiff*100).toFixed(2)}%`, sub: `${totalDiff>=0?'+':''}${fmt(Math.round(cur.total - pri.total))} TEU`, cls: cls(totalDiff)},
+    {label:'BPT (자사)', value: fmt(Math.round(bptCur.total)), sub: `${fmtPct(bptCur.total/cur.total)} 점유 · ${arrow(bptDiff)} ${(bptDiff*100).toFixed(2)}%`, highlight: true},
+  ];
+  document.getElementById('reportSummary').innerHTML = summary.map(s => `
+    <div class="item ${s.highlight?'highlight':''}">
+      <div class="label">${s.label}</div>
+      <div class="value ${s.cls||''}">${s.value}</div>
+      <div class="vsub">${s.sub||''}</div>
+    </div>`).join('');
+
+  // === 2. 터미널별 가로 양식 (W63:AK83 스타일) ===
+  const BUK_ORDER = ['BPT','HBCT'];       // 북항: BPT + HKT(=HBCT)
+  const SIN_ORDER = ['PNC','HJNC','HPNT','PNIT','BNCT','BCT','DGT']; // 신항 7개
+  const HEAD_LABEL = {
+    'BPT':'BPT', 'HBCT':'HKT',
+    'PNC':'DPWB<br><small style="opacity:.65;font-weight:400">(前 PNC)</small>',
+    'HJNC':'HJNC','HPNT':'HPNT','PNIT':'PNIT','BNCT':'BNCT','BCT':'BCT','DGT':'DGT'
+  };
+
+  function buildHorizHead(rowId){
+    const tr = document.getElementById(rowId);
+    const cells = [`<th class="col-label">구분</th>`];
+    BUK_ORDER.forEach(c => cells.push(`<th class="${c==='BPT'?'bpt-col':''}">${HEAD_LABEL[c]}${c==='BPT'?'<br><small style="opacity:.65;font-weight:400">(자사)</small>':''}</th>`));
+    cells.push(`<th class="subtotal-col">북항 소계</th>`);
+    SIN_ORDER.forEach(c => cells.push(`<th>${HEAD_LABEL[c]}</th>`));
+    cells.push(`<th class="subtotal-col">신항 소계</th>`);
+    cells.push(`<th class="total-col">합계</th>`);
+    tr.innerHTML = cells.join('');
+  }
+  buildHorizHead('horizHeadTotal');
+  buildHorizHead('horizHeadTrade');
+  buildHorizHead('horizHeadTs');
+
+  function valOf(side, code, key){
+    const t = side === 'A' ? lr.terminalsCurrent : lr.terminalsPrior;
+    return (t[code] && t[code][key] != null) ? t[code][key] : 0;
+  }
+  function portValOf(side, key){
+    const p = side === 'A' ? lr.portCurrent : lr.portPrior;
+    return (p && p[key] != null) ? p[key] : 0;
+  }
+  function sumOf(side, codes, key){
+    return codes.reduce((s,c)=>s+valOf(side,c,key), 0);
+  }
+
+  function fillHorizBlock(tableId, key){
+    const tbody = document.querySelector(`#${tableId} tbody`);
+    const bukA = sumOf('A', BUK_ORDER, key), bukB = sumOf('B', BUK_ORDER, key);
+    const sinA = sumOf('A', SIN_ORDER, key), sinB = sumOf('B', SIN_ORDER, key);
+    const totA = portValOf('A', key) || (bukA + sinA);
+    const totB = portValOf('B', key) || (bukB + sinB);
+
+    function rowVals(side){
+      const out = [];
+      BUK_ORDER.forEach(c => out.push({v: valOf(side,c,key), cls: c==='BPT'?'bpt-col-cell':''}));
+      out.push({v: side==='A'?bukA:bukB, cls:'subtotal-cell'});
+      SIN_ORDER.forEach(c => out.push({v: valOf(side,c,key), cls:''}));
+      out.push({v: side==='A'?sinA:sinB, cls:'subtotal-cell'});
+      out.push({v: side==='A'?totA:totB, cls:'total-cell'});
+      return out;
+    }
+
+    function row(label, side, render){
+      const cells = rowVals(side).map(o => render(o));
+      return `<tr><td class="col-label">${label}</td>${cells.join('')}</tr>`;
+    }
+    function rowDiff(label){
+      const A = rowVals('A'), B = rowVals('B');
+      const cells = A.map((a,i) => {
+        const d = a.v - B[i].v;
+        const cls = (d>=0?'up':'down') + (a.cls?' '+a.cls:'');
+        return `<td class="${cls}">${d>=0?'+':''}${fmt(Math.round(d))}</td>`;
+      });
+      return `<tr><td class="col-label">${label}</td>${cells.join('')}</tr>`;
+    }
+    function rowRatio(label){
+      const A = rowVals('A'), B = rowVals('B');
+      const cells = A.map((a,i) => {
+        const b = B[i].v;
+        const r = b>0 ? a.v/b : 0;
+        const cls = (r>=1?'up':'down') + (a.cls?' '+a.cls:'');
+        return `<td class="${cls}">${b>0 ? (r*100).toFixed(1)+'%' : '—'}</td>`;
+      });
+      return `<tr><td class="col-label">${label}</td>${cells.join('')}</tr>`;
+    }
+
+    tbody.innerHTML = [
+      row(`${curY}년(A)`, 'A', o => `<td class="${o.cls}">${fmt(Math.round(o.v))}</td>`),
+      row(`${priorY}년(B)`, 'B', o => `<td class="${o.cls}">${fmt(Math.round(o.v))}</td>`),
+      rowDiff('증감(A-B)'),
+      rowRatio('증감(A/B)'),
+    ].join('');
+  }
+
+  fillHorizBlock('reportHorizTotal', 'total');
+  fillHorizBlock('reportHorizTrade', 'tradeSub');
+  fillHorizBlock('reportHorizTs',    'tsTotal');
+
+  // === 3. BPT 월별 표 (당년 1~N월 + 전년 동기) ===
+  const bpt2026 = DATA.yearlyTerminals[String(curY)].terminals.BPT;
+  const bpt2025 = DATA.yearlyTerminals[String(priorY)].terminals.BPT;
+  const monthLabels = [];
+  for (let i=0; i<N; i++) monthLabels.push(`${i+1}월`);
+
+  const headRow = document.getElementById('reportBptMonthlyHead');
+  headRow.innerHTML = '<th>구분</th>'
+    + monthLabels.map(m=>`<th>'${String(curY).slice(2)} ${m}</th>`).join('')
+    + `<th>'${String(curY).slice(2)} 누계</th>`
+    + `<th>'${String(priorY).slice(2)} 동기</th>`
+    + '<th>증감(A/B)</th>';
+
+  // 행 키: 직접 키 또는 'derived' (수출입 EMPTY = emptySub − emptyTs)
+  const rows = [
+    {label:'수입',   key: 'fullImp'},
+    {label:'수출',   key: 'fullExp'},
+    {label:'T/S',    key: 'tsTotal'},
+    {label:'EMPTY',  derived: (t) => t.emptySub.monthly.map((v,i)=> v - (t.emptyTs ? t.emptyTs.monthly[i] : 0))},
+  ];
+  function seriesOf(t, r){
+    return r.derived ? r.derived(t) : t[r.key].monthly;
+  }
+
+  const bptBody = document.querySelector('#reportBptMonthly tbody');
+  bptBody.innerHTML = rows.map(r => {
+    const curArr = seriesOf(bpt2026, r);
+    const priArr = seriesOf(bpt2025, r);
+    const curMonths = curArr.slice(0, N);
+    const curSum = curMonths.reduce((a,b)=>a+b, 0);
+    const priSum = priArr.slice(0, N).reduce((a,b)=>a+b, 0);
+    const ratio = priSum > 0 ? curSum/priSum : 0;
+    const rCls = ratio >= 1 ? 'up' : 'down';
+    return `<tr>
+      <td>${r.label}</td>
+      ${curMonths.map(v=>`<td>${fmt(Math.round(v))}</td>`).join('')}
+      <td><b>${fmt(Math.round(curSum))}</b></td>
+      <td>${fmt(Math.round(priSum))}</td>
+      <td class="${rCls}">${(ratio*100).toFixed(1)}%</td>
+    </tr>`;
+  }).join('') + (function(){
+    // 계 행 — 4개 행 합 (수입 + 수출 + T/S + EMPTY 수출입 = total)
+    const monthSums = [];
+    for (let i=0; i<N; i++){
+      monthSums.push(rows.reduce((a,r)=>a + seriesOf(bpt2026,r)[i], 0));
+    }
+    const totalCur = monthSums.reduce((a,b)=>a+b, 0);
+    const totalPri = rows.reduce((a,r)=>a + seriesOf(bpt2025,r).slice(0,N).reduce((x,y)=>x+y,0), 0);
+    const ratio = totalPri > 0 ? totalCur/totalPri : 0;
+    return `<tr class="total-row">
+      <td>계</td>
+      ${monthSums.map(v=>`<td>${fmt(Math.round(v))}</td>`).join('')}
+      <td>${fmt(Math.round(totalCur))}</td>
+      <td>${fmt(Math.round(totalPri))}</td>
+      <td class="${ratio>=1?'up':'down'}">${(ratio*100).toFixed(1)}%</td>
+    </tr>`;
+  })();
+
+  // === 4. 부산항 장기 시계열 차트 — 동기 대비 (매 연도 1~N월 누계, N = 26년 가용월) ===
+  const yp = DATA.yearlyPort;
+  const years = Object.keys(yp).map(Number).sort();
+  const periodLab = N === 12 ? '연간 12월 누계' : `1~${N}월 누계 (동기)`;
+  // 헤더 단위 라벨 + note 갱신
+  const _ulab = document.getElementById('yearlyUnitLabel');
+  if (_ulab) _ulab.textContent = `단위 : 천 TEU · ${periodLab}`;
+  const _ynote = document.getElementById('yearlyTrendNote');
+  if (_ynote) _ynote.textContent = `※ 매 연도 1~${N}월 누계로 통일한 동기 비교 (${curY}년 진행분 기준). 2019년 이전은 신항만 집계 (북항 분리 운영기).`;
+  const totals = years.map(y => {
+    const m = yp[String(y)].monthly || [];
+    return m.slice(0, N).reduce((a,b) => a + (b||0), 0);
+  });
+  const yoy = years.map((y,i) => {
+    if (i===0) return null;
+    const prev = totals[i-1];
+    return prev > 0 ? (totals[i]/prev - 1)*100 : null;
+  });
+  const yColors = years.map(y => y === curY ? THEME.bpt : (y === priorY ? THEME.primary : THEME.primary+'66'));
+
+  new Chart(document.getElementById('chartYearlyTrend'), {
+    data: {
+      labels: years.map(y => String(y)),
+      datasets: [
+        {
+          type:'bar',
+          label:`${periodLab} (천 TEU)`,
+          data: totals.map(v => Math.round(v/1000)),
+          backgroundColor: yColors,
+          yAxisID: 'y',
+          borderRadius: 4,
+        },
+        {
+          type:'line',
+          label:'YoY 증감률 (%)',
+          data: yoy,
+          borderColor: '#f59e0b',
+          backgroundColor: 'transparent',
+          tension: 0.25,
+          pointRadius: 4,
+          yAxisID: 'y1',
+          spanGaps: true,
+        }
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 24 } },
+      plugins: {
+        tooltip: { callbacks: {
+          label: ctx => ctx.dataset.yAxisID === 'y1'
+            ? (ctx.parsed.y == null ? '' : `YoY: ${ctx.parsed.y.toFixed(2)}%`)
+            : `${fmt(ctx.parsed.y)}K TEU`
+        }},
+        legend: { position: 'bottom' },
+        topTotal: {
+          enabled: true,
+          format: (v) => `${fmt(v)}K`,
+        },
+        linePointLabel: {
+          enabled: true,
+          format: (v) => v==null ? '' : `${v>=0?'+':''}${v.toFixed(1)}%`,
+          color: '#b45309',
+        }
+      },
+      scales: {
+        y: { position: 'left', ticks: { callback: v => (v/1000).toFixed(1)+'M' } },
+        y1: { position: 'right', grid:{display:false}, ticks: { callback: v => v.toFixed(0)+'%' } }
+      }
+    }
+  });
+})(); } catch(err) {
+  console.error('[보고서 렌더링 실패]', err);
+  const sec = document.getElementById('reportSection');
+  if (sec) {
+    const errBox = document.createElement('div');
+    errBox.style.cssText = 'background:#fef2f2;color:#991b1b;padding:14px 18px;border:1px solid #fecaca;border-radius:6px;margin:12px 24px;font-size:13px;line-height:1.6';
+    errBox.innerHTML = '<b>⚠ 보고서 섹션 렌더링 중 오류:</b> ' + (err.message||err) + '<br><small>F12 → Console 탭에서 자세히 확인. 아래 차트 섹션은 정상 동작합니다.</small>';
+    sec.appendChild(errBox);
+  }
+}
+
+// ===== 물량 분석 (연도별 동적) =====
+const ANALYTICS_YEARS = Object.keys(DATA.yearlyTerminals).map(Number).sort();
+const TERM_DISPLAY_MAP = { 'PNC': 'DPWB' };  // 화면 표기
+const ANALYTICS_TERM_ORDER = ['PNC','HJNC','PNIT','HPNT','BNCT','BCT','DGT','HBCT','BPT'];
+const _charts = {};  // chart 인스턴스 보관
+
+function disp(code){ return TERM_DISPLAY_MAP[code] || code; }
+
+function getMonthsAvail(year){
+  const yt = DATA.yearlyTerminals[String(year)];
+  if (!yt) return 0;
+  return yt.port.total.monthly.reduce((acc,v,i) => v>0 ? i+1 : acc, 0) || 12;
+}
+
+function sumRange(arr, from, to){
+  let s = 0;
+  for (let i=from-1; i<to && i<arr.length; i++) s += (arr[i]||0);
+  return s;
+}
+
+function renderAnalytics(year, fromMonth, toMonth){
+  const yt = DATA.yearlyTerminals[String(year)];
+  if (!yt){ return; }
+  const port = yt.port;
+  const term = yt.terminals;
+
+  const monthsAvail = getMonthsAvail(year);
+  // 입력 범위 검증/clamp
+  let f = Math.max(1, Math.min(12, fromMonth|0));
+  let t = Math.max(1, Math.min(12, toMonth|0));
+  if (f > t) [f, t] = [t, f];
+  if (t > monthsAvail) t = monthsAvail;
+  if (f > monthsAvail) f = monthsAvail;
+  // input 값도 clamp 결과로 갱신
+  document.getElementById('monthFrom').value = f;
+  document.getElementById('monthTo').value = t;
+  document.getElementById('monthFrom').max = monthsAvail;
+  document.getElementById('monthTo').max = monthsAvail;
+
+  const months = DATA.months.slice(f-1, t);
+  const isFullYear = (f===1 && t===12);
+  const isYTD = (f===1 && t===monthsAvail && monthsAvail<12);
+  const periodLabel = isFullYear ? '연간 누계'
+                    : isYTD ? `1~${monthsAvail}월 YTD`
+                    : (f===t ? `${f}월` : `${f}~${t}월`);
+
+  // 메타 라벨 + 전년 동기 비교 가능 여부
+  const priorYear = year - 1;
+  const hasPrior = !!DATA.yearlyTerminals[String(priorYear)];
+  document.getElementById('yearMeta').textContent =
+    `${year}년 ${periodLabel}` + (hasPrior ? ` · 전년 동기 비교 ON` : '');
+
+  // === 기간 합계 계산 ===
+  const busanTotal = sumRange(port.total.monthly, f, t);
+  const bptTotal = sumRange(term.BPT.total.monthly, f, t);
+  const bptShare = busanTotal > 0 ? bptTotal / busanTotal : 0;
+
+  function tsMonthly(node){
+    if (node.tsTotal && node.tsTotal.monthly) return node.tsTotal.monthly;
+    const ft = (node.fullTs && node.fullTs.monthly) || [];
+    const et = (node.emptyTs && node.emptyTs.monthly) || [];
+    return ft.map((v,i) => (v||0) + (et[i]||0));
+  }
+  const ranked = ANALYTICS_TERM_ORDER.map(c => ({
+    code: c, name: disp(c),
+    total:    sumRange(term[c].total.monthly,    f, t),
+    tradeSub: sumRange(term[c].tradeSub.monthly, f, t),
+    tsTotal:  sumRange(tsMonthly(term[c]),       f, t),
+    monthly: term[c].total.monthly.slice(f-1, t),
+  })).sort((a,b)=>b.total-a.total);
+  const top = ranked[0];
+  const bptRank = ranked.findIndex(r=>r.code==='BPT')+1;
+  const busanMonthly = port.total.monthly.slice(f-1, t);
+  const bptMonthly = term.BPT.total.monthly.slice(f-1, t);
+  const bptShares = bptMonthly.map((v,i) => busanMonthly[i] > 0 ? v/busanMonthly[i] : 0);
+  const validShares = bptShares.filter(s => s>0);
+  const maxShareIdx = validShares.length ? bptShares.indexOf(Math.max(...validShares)) : -1;
+  const minShareIdx = validShares.length ? bptShares.indexOf(Math.min(...validShares)) : -1;
+
+  // 전년 동기 비교 (있으면)
+  let priorBusanTotal = null, priorBptTotal = null;
+  if (hasPrior) {
+    const ypt = DATA.yearlyTerminals[String(priorYear)];
+    priorBusanTotal = sumRange(ypt.port.total.monthly, f, t);
+    priorBptTotal = sumRange(ypt.terminals.BPT.total.monthly, f, t);
+  }
+  const arrow = v => v >= 0 ? '▲' : '▼';
+  const cls = v => v >= 0 ? 'up' : 'down';
+  const yoyBusan = priorBusanTotal && priorBusanTotal>0 ? (busanTotal/priorBusanTotal - 1) : null;
+  const yoyBpt   = priorBptTotal   && priorBptTotal>0   ? (bptTotal/priorBptTotal - 1)     : null;
+
+  // === KPI ===
+  const kpis = [
+    {label:`부산항 ${year} ${periodLabel}`,
+     value: fmt(Math.round(busanTotal)),
+     sub: yoyBusan!=null ? `<span class="${cls(yoyBusan)}">${arrow(yoyBusan)} ${(yoyBusan*100).toFixed(2)}%</span> vs ${priorYear} 동기` : '9개 컨 전용 터미널 합계'},
+    {label:'BPT 누계 (자사)',
+     value: fmt(Math.round(bptTotal)),
+     sub: yoyBpt!=null
+        ? `${(bptShare*100).toFixed(2)}% 점유 · <span class="${cls(yoyBpt)}">${arrow(yoyBpt)} ${(yoyBpt*100).toFixed(2)}%</span>`
+        : `전체 ${(bptShare*100).toFixed(2)}% · ${bptRank}위`,
+     highlight:true},
+  ];
+  document.getElementById('kpi-grid').innerHTML = kpis.map(k=>
+    `<div class="kpi ${k.highlight?'highlight':''}">
+      <div class="label">${k.label}</div>
+      <div class="value num">${k.value}</div>
+      <div class="sub">${k.sub}</div>
+    </div>`).join('');
+
+  // 기존 차트 destroy
+  Object.values(_charts).forEach(c => { try { c.destroy(); } catch(e){} });
+
+  // === Stacked Bar: 9개 터미널 누계 (수출입 + T/S) ===
+  // 비중은 부산항 합계 대비
+  _charts.totalBar = new Chart(document.getElementById('chartTotalBar'), {
+    type: 'bar',
+    data: {
+      labels: ranked.map(r=>r.name),
+      datasets: [
+        {
+          label: '수출입',
+          data: ranked.map(r => r.tradeSub),
+          backgroundColor: ranked.map(r => r.code==='BPT' ? THEME.bpt : THEME.primary),
+          borderRadius: 0,
+          stack: 'a',
+        },
+        {
+          label: 'T/S',
+          data: ranked.map(r => r.tsTotal),
+          backgroundColor: ranked.map(r => r.code==='BPT' ? THEME.bpt+'88' : THEME.primary+'66'),
+          borderRadius: 4,
+          stack: 'a',
+        }
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 26 } },
+      plugins: {
+        legend: { position: 'bottom' },
+        tooltip: { callbacks: {
+          label: ctx => `${ctx.dataset.label}: ${fmt(Math.round(ctx.parsed.y))} TEU (${(ctx.parsed.y/busanTotal*100).toFixed(2)}%)`
+        }},
+        // segment 안: 물량(%) — 각 dataset
+        segLabel: {
+          enabled: true,
+          format: (v, ds, i) => {
+            if (!v) return '';
+            const pct = (v/busanTotal*100).toFixed(1);
+            return `${fmt(Math.round(v/1000))}K (${pct}%)`;
+          },
+          color: '#fff',
+        },
+        // 막대 위: TOTAL 물량 (%) — stack 합계
+        topTotal: {
+          enabled: true,
+          format: (total) => {
+            const pct = (total/busanTotal*100).toFixed(1);
+            return `${fmt(Math.round(total/1000))}K (${pct}%)`;
+          },
+        }
+      },
+      scales: {
+        x: { stacked: true },
+        y: { stacked: true, ticks: { callback: v => (v/1e6).toFixed(1)+'M' } }
+      }
+    }
+  });
+
+}
+
+// 셀렉터 + 기간 필터 초기화
+(function initControls(){
+  const sel = document.getElementById('yearSelect');
+  const inFrom = document.getElementById('monthFrom');
+  const inTo = document.getElementById('monthTo');
+  const btnReset = document.getElementById('resetRange');
+  const btnYTD = document.getElementById('ytdRange');
+
+  ANALYTICS_YEARS.forEach(y => {
+    const opt = document.createElement('option');
+    opt.value = String(y);
+    opt.textContent = `${y}년`;
+    sel.appendChild(opt);
+  });
+
+  const defaultYear = ANALYTICS_YEARS[ANALYTICS_YEARS.length-1];
+  sel.value = String(defaultYear);
+  // 진행 중 연도면 YTD가 기본 (1~monthsAvail), 완료 연도면 1~12
+  const defaultMA = getMonthsAvail(defaultYear);
+  inFrom.value = 1;
+  inTo.value = defaultMA;
+  inFrom.max = defaultMA;
+  inTo.max = defaultMA;
+  renderAnalytics(defaultYear, 1, defaultMA);
+
+  function rerender(){
+    const y = parseInt(sel.value);
+    const f = parseInt(inFrom.value)|0;
+    const t = parseInt(inTo.value)|0;
+    renderAnalytics(y, f, t);
+  }
+
+  sel.addEventListener('change', () => {
+    // 연도 바뀌면 가용 개월에 맞춰 자동 리셋
+    const y = parseInt(sel.value);
+    const ma = getMonthsAvail(y);
+    inFrom.value = 1;
+    inTo.value = ma;
+    inFrom.max = ma;
+    inTo.max = ma;
+    renderAnalytics(y, 1, ma);
+  });
+  inFrom.addEventListener('change', rerender);
+  inTo.addEventListener('change', rerender);
+  inFrom.addEventListener('input', rerender);
+  inTo.addEventListener('input', rerender);
+
+  btnReset.addEventListener('click', () => {
+    const y = parseInt(sel.value);
+    const ma = getMonthsAvail(y);
+    inFrom.value = 1; inTo.value = ma;
+    renderAnalytics(y, 1, ma);
+  });
+  btnYTD.addEventListener('click', () => {
+    const y = parseInt(sel.value);
+    const ma = getMonthsAvail(y);
+    inFrom.value = 1; inTo.value = ma;
+    renderAnalytics(y, 1, ma);
+  });
+})();
+}
+</script>
+
+<script src="capture.js"></script>
+<script src="auth-guard.js"></script>
+<script src="admin-panel.js"></script>
+<script src="nav.js"></script>
+</body>
+</html>

@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>관리자 — 부산항 물량 대시보드</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/xlsx.mini.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<script>
+// 사이드패널(iframe) 모드면 외부 헤더/네비 숨김 — body 클래스 미리 부여
+(function(){
+  try {
+    const params = new URLSearchParams(location.search);
+    if (params.get('mode') === 'panel'){
+      document.documentElement.classList.add('panel-mode');
+    }
+  } catch (e) {}
+})();
+</script>
+</head>
+<body data-require-role="admin">
+<header class="top admin-page-header">
+  <h1>관리자 — 데이터 업로드 · 첨부 체크리스트</h1>
+  <div class="meta">데이터 업로드는 Supabase 즉시 반영. 체크리스트·메모는 localStorage 보관.</div>
+</header>
+<nav class="nav admin-page-nav">
+  <a href="index.html" class="nav-home">↩ 메인</a>
+  <a href="port.html">📊 부산항 물동량</a>
+  <a href="bpt.html">🚢 BPT 물동량</a>
+</nav>
+<main>
+  <!-- ====== 데이터 업로드 (Supabase로 즉시 반영) ====== -->
+  <div class="card" id="uploadCard">
+    <h3>📤 데이터 업로드 (대시보드에 즉시 반영)</h3>
+
+    <div class="upload-info" id="currentDataInfo">불러오는 중...</div>
+
+    <div class="upload-form">
+      <div class="upload-field">
+        <label for="uploadYear">대상 연도</label>
+        <select id="uploadYear">
+          <option value="2024">2024년</option>
+          <option value="2025">2025년</option>
+          <option value="2026" selected>2026년</option>
+          <option value="2027">2027년</option>
+        </select>
+      </div>
+
+      <div class="upload-field">
+        <label>1️⃣ by Line (선사별 물량)</label>
+        <div class="dropzone" data-target="fileByLine">
+          <input type="file" id="fileByLine" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg">
+            <b>📂 파일을 끌어다 놓거나 클릭해서 선택</b>
+            <small>.xlsx 또는 .xls</small>
+          </div>
+        </div>
+        <small>예: <code>2026 Busan Port_Volume by Line_YYYYMM_취합본.XLSX</code></small>
+      </div>
+
+      <div class="upload-field">
+        <label>2️⃣ by Service (서비스별 물량)</label>
+        <div class="dropzone" data-target="fileByService">
+          <input type="file" id="fileByService" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg">
+            <b>📂 파일을 끌어다 놓거나 클릭해서 선택</b>
+            <small>.xlsx 또는 .xls</small>
+          </div>
+        </div>
+        <small>예: <code>2026 Busan Port_Volume by Service_YYYYMM_취합본.XLSX</code> (2025·2026만 지원)</small>
+      </div>
+
+      <div class="upload-field">
+        <label>3️⃣ by Terminal (터미널 메트릭 — 부산항/터미널별 월별 수입·수출·환적·EMPTY)</label>
+        <div class="dropzone" data-target="fileByTerminal">
+          <input type="file" id="fileByTerminal" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg">
+            <b>📂 파일을 끌어다 놓거나 클릭해서 선택</b>
+            <small>.xlsx 또는 .xls</small>
+          </div>
+        </div>
+        <small>예: <code>2026 Busan Port_Volume by Terminal_YYYYMM_취합본.XLSX</code></small>
+      </div>
+
+      <button id="btnProcess" type="button" class="login-btn" style="max-width:240px;margin-top:8px">▶ 파일 처리 + 저장</button>
+
+      <div class="upload-log" id="uploadLog"></div>
+    </div>
+  </div>
+
+  <hr style="margin:24px 0;border:0;border-top:1px solid var(--border)">
+
+  <!-- ====== BPT 자체 데이터 업로드 (물량 포션 계산기 raw 3종) ====== -->
+  <div class="card" id="bptUploadCard">
+    <h3>📤 BPT 자체 데이터 업로드 (raw 3종 → bpt.html 자동 갱신)</h3>
+    <div class="upload-info" id="bptCurrentInfo">불러오는 중...</div>
+    <div class="upload-form">
+      <div class="upload-field">
+        <small style="color:var(--muted)">📌 raw 파일 안의 <b>YYYY.MM 형식 시트</b>(예: 2026.01, 2026.02 ...)를 <b>자동으로 모두 탐지</b>해 처리합니다. 별도 월 선택 불필요.</small>
+      </div>
+      <div class="upload-field">
+        <label>1️⃣ 신선대 모선별 (선사별본선기초자료)</label>
+        <div class="dropzone" data-target="bptFileSinseondae">
+          <input type="file" id="bptFileSinseondae" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg"><b>📂 파일을 끌어다 놓거나 클릭해서 선택</b><small>.xlsx</small></div>
+        </div>
+      </div>
+      <div class="upload-field">
+        <label>2️⃣ 감만 모선별 (선사별본선기초자료)</label>
+        <div class="dropzone" data-target="bptFileGamman">
+          <input type="file" id="bptFileGamman" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg"><b>📂 파일을 끌어다 놓거나 클릭해서 선택</b><small>.xlsx</small></div>
+        </div>
+      </div>
+      <div class="upload-field">
+        <label>3️⃣ 하역료집계총괄표 (선사별물량)</label>
+        <div class="dropzone" data-target="bptFileRevenue">
+          <input type="file" id="bptFileRevenue" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg"><b>📂 파일을 끌어다 놓거나 클릭해서 선택</b><small>.xlsx</small></div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+        <button id="btnBptProcess" type="button" class="login-btn" style="max-width:280px">▶ BPT 데이터 처리 + 저장</button>
+        <button id="btnBptCopyLog" type="button" class="toggle" title="로그 전체를 클립보드로 복사">📋 로그 복사</button>
+      </div>
+      <div class="upload-log" id="bptUploadLog"></div>
+    </div>
+  </div>
+
+  <hr style="margin:24px 0;border:0;border-top:1px solid var(--border)">
+
+  <!-- ====== 선대 현황 파일 업로드 (Supabase Storage) ====== -->
+  <div class="card" id="lineupUploadCard">
+    <h3>⛴ 선대 현황 파일 관리 (선대 페이지에 즉시 반영)</h3>
+    <div class="upload-info" id="lineupCurrentInfo">불러오는 중...</div>
+    <div class="upload-form">
+      <div class="upload-field">
+        <small style="color:var(--muted)">📌 엑셀 파일을 그대로 올리면 됩니다. <b>같은 자리에 덮어쓰기</b> 방식이라 파일명은 신경쓰지 마세요. 새로 올리면 기존 것은 사라지니 시리님 PC에 원본을 백업으로 두세요.</small>
+      </div>
+      <div class="upload-field">
+        <label>1️⃣ BPT 선대현황 (서비스별 상세 — 신선대·감만 두 시트)</label>
+        <div class="dropzone" data-target="lineupFileService">
+          <input type="file" id="lineupFileService" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg"><b>📂 파일을 끌어다 놓거나 클릭해서 선택</b><small>예: BPT 선대현황.xlsx</small></div>
+        </div>
+      </div>
+      <div class="upload-field">
+        <label>2️⃣ BPT WINDOWS (신선대·감만 berth window 차트)</label>
+        <div class="dropzone" data-target="lineupFileWindows">
+          <input type="file" id="lineupFileWindows" accept=".xlsx,.xls,.XLSX,.XLS" hidden>
+          <div class="dz-msg"><b>📂 파일을 끌어다 놓거나 클릭해서 선택</b><small>예: BPT WINDOWS(신선대&amp;감만).xlsx</small></div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+        <button id="btnLineupUpload" type="button" class="login-btn" style="max-width:280px">▶ 선택한 파일 업로드</button>
+      </div>
+      <div class="upload-log" id="lineupUploadLog"></div>
+    </div>
+  </div>
+
+  <hr style="margin:24px 0;border:0;border-top:1px solid var(--border)">
+
+  <h2 style="margin-bottom:12px">📋 첨부 파일 체크리스트</h2>
+
+  <div class="admin-controls">
+    <label for="adminMonth">대상월</label>
+    <input type="month" id="adminMonth">
+    <button id="btnResetMonth" type="button" class="toggle">이 달 체크 초기화</button>
+    <span id="adminSummary" class="year-meta"></span>
+  </div>
+
+  <div class="admin-grid" id="checklistRoot"></div>
+
+  <div class="card">
+    <h3>📌 메모 (이 달)</h3>
+    <textarea id="adminMemo" rows="6" style="width:100%;padding:10px 12px;font-family:inherit;font-size:13.5px;border:1px solid var(--border);border-radius:6px;resize:vertical" placeholder="이 달 특이사항·미수신 사유·후속 조치 등"></textarea>
+  </div>
+
+  <div class="note" style="margin-top:18px">
+    ※ 체크 상태와 메모는 <b>이 브라우저의 localStorage</b>에만 저장됩니다 (Supabase 동기화 X).
+    다른 PC에서는 별도로 표시됩니다. 추후 동기화 필요 시 별도 작업.
+  </div>
+</main>
+
+<script src="auth-guard.js"></script>
+<script>
+// ===== 파일명 파싱 — 연월 + 종류 자동 인식 =====
+// 예) '2026 Busan Port_Volume by Line_202602_취합본.XLSX' → { year:'2026', month:2, kind:'by Line', checkId:'dgt_volume_by_line' }
+function parseUploadFilename(name){
+  const result = { year: null, month: null, kind: null, checkId: null };
+  if (!name) return result;
+  // 파일 종류
+  const lower = name.toLowerCase();
+  if (/by[\s_]*line/.test(lower)){ result.kind = 'by Line'; result.checkId = 'dgt_volume_by_line'; }
+  else if (/by[\s_]*service/.test(lower)){ result.kind = 'by Service'; result.checkId = 'dgt_volume_by_service'; }
+  else if (/by[\s_]*terminal/.test(lower)){ result.kind = 'by Terminal'; result.checkId = 'dgt_volume_by_terminal'; }
+  else if (/장치율|yard|capacity/i.test(name)){ result.kind = 'BPT 장치율'; result.checkId = 'bpt_yard_capacity'; }
+  else if (/물량.*생산성|throughput/i.test(name)){ result.kind = 'BPT 물량/생산성'; result.checkId = 'bpt_monthly_volume'; }
+  else if (/선대|service.*status/i.test(name)){ result.kind = 'BPT 선대'; result.checkId = 'bpt_service_status'; }
+  // YYYYMM 또는 YYYY-MM 패턴
+  const m = name.match(/(?:^|[^\d])(20\d{2})[-_\.\s]?(0[1-9]|1[0-2])(?:[^\d]|$)/);
+  if (m){
+    result.year = m[1];
+    result.month = parseInt(m[2], 10);
+  } else {
+    // 연도만 패턴 (예: '2026년' 또는 '2026 ')
+    const y = name.match(/(20\d{2})/);
+    if (y) result.year = y[1];
+  }
+  return result;
+}
+
+// ===== 드래그앤드롭 =====
+document.querySelectorAll('.dropzone').forEach(dz => {
+  if (dz.classList.contains('disabled')) return;
+  const input = document.getElementById(dz.dataset.target);
+  const msg = dz.querySelector('.dz-msg');
+  function showFile(file){
+    const meta = parseUploadFilename(file.name);
+    const tags = [];
+    if (meta.year) tags.push(`📅 ${meta.year}` + (meta.month ? `-${String(meta.month).padStart(2,'0')}` : ''));
+    if (meta.kind) tags.push(`📦 ${meta.kind}`);
+    msg.innerHTML = `<b>✓ ${file.name}</b><small>${(file.size/1024).toFixed(0)} KB ${tags.length?'· '+tags.join(' · '):''} · 다시 끌어다 놓아 교체</small>`;
+    // 파일명에서 연도/월 추출되면 대상 연도 picker + 체크리스트 월 selector 자동 이동
+    if (meta.year){
+      const yearSel = document.getElementById('uploadYear');
+      if (yearSel && [...yearSel.options].some(o => o.value === meta.year)) yearSel.value = meta.year;
+    }
+    if (meta.year && meta.month){
+      const monInput = document.getElementById('adminMonth');
+      if (monInput) {
+        monInput.value = `${meta.year}-${String(meta.month).padStart(2,'0')}`;
+        // 체크리스트 다시 그리기 (render 함수가 정의된 후이므로 안전 가드)
+        if (typeof render === 'function') render();
+      }
+    }
+  }
+  // 클릭으로 파일 선택 (input 클릭)
+  dz.addEventListener('click', (e) => {
+    if (e.target.tagName === 'INPUT') return;
+    input.click();
+  });
+  // 일반 input change
+  input.addEventListener('change', () => {
+    if (input.files && input.files[0]) showFile(input.files[0]);
+  });
+  // 드래그 오버
+  ['dragenter','dragover'].forEach(ev => {
+    dz.addEventListener(ev, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dz.classList.add('drag-over');
+    });
+  });
+  ['dragleave','dragend'].forEach(ev => {
+    dz.addEventListener(ev, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dz.classList.remove('drag-over');
+    });
+  });
+  // 드롭
+  dz.addEventListener('drop', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dz.classList.remove('drag-over');
+    const files = e.dataTransfer.files;
+    if (!files || !files.length) return;
+    // input.files는 read-only이므로 DataTransfer로 우회
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(files[0]);
+      input.files = dt.files;
+    } catch (err) {
+      // fallback: 변수에 저장 (DataTransfer 미지원 환경)
+      input._droppedFile = files[0];
+    }
+    showFile(files[0]);
+  });
+});
+
+// ===== 업로드 처리 =====
+const logBox = document.getElementById('uploadLog');
+function log(msg, cls){
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  logBox.appendChild(line);
+  logBox.scrollTop = logBox.scrollHeight;
+}
+function logClear(){ logBox.innerHTML = ''; }
+
+// 파일을 ArrayBuffer로 읽기
+function readFileBuffer(file){
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(fr.error);
+    fr.readAsArrayBuffer(file);
+  });
+}
+
+// 셀 직접 접근 (행/열 0-based)
+function cellVal(ws, r, c){
+  const ref = XLSX.utils.encode_cell({ r, c });
+  const cell = ws[ref];
+  if (!cell) return null;
+  return cell.v;
+}
+function sheetDims(ws){
+  if (!ws['!ref']) return { rowEnd: 0, colEnd: 0 };
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  return { rowEnd: range.e.r, colEnd: range.e.c };
+}
+
+// 헤더 행을 탐색 — 'No', 'Customer'가 같은 행에 있고 연속된 컬럼인지
+// 반환: { row, noCol, custCol, totalCol, janCol } 또는 null
+function findCarrierHeader(ws, maxRow){
+  const { colEnd } = sheetDims(ws);
+  for (let r = 0; r < Math.min(maxRow, 25); r++){
+    let noCol = -1, custCol = -1;
+    for (let c = 0; c <= colEnd; c++){
+      const v = cellVal(ws, r, c);
+      if (v === 'No' && noCol === -1) noCol = c;
+      else if (v === 'Customer' && custCol === -1) custCol = c;
+    }
+    if (noCol >= 0 && custCol === noCol + 1){
+      // 'Total'/'Jan' 검색 — 같은 row + 다음 row까지 (by SL은 헤더가 두 줄에 걸쳐 있음)
+      let totalCol = -1, janCol = -1;
+      for (let rr = r; rr <= Math.min(r + 1, maxRow); rr++){
+        for (let c = custCol + 1; c <= colEnd; c++){
+          if (totalCol === -1 && cellVal(ws, rr, c) === 'Total') totalCol = c;
+          if (janCol === -1 && cellVal(ws, rr, c) === 'Jan') janCol = c;
+        }
+      }
+      return { row: r, noCol, custCol, totalCol, janCol };
+    }
+  }
+  return null;
+}
+
+// 9개 터미널 시트 (헤더 row + Jan~Dec 12개월 연속) — Total은 Customer 바로 다음
+function extractCarrierTerminal(ws, sheetName){
+  const { rowEnd } = sheetDims(ws);
+  const hdr = findCarrierHeader(ws, rowEnd);
+  if (!hdr){ return { error: '헤더 행(No/Customer)을 찾을 수 없음' }; }
+  const { row, noCol, custCol, totalCol, janCol } = hdr;
+  if (totalCol < 0) return { error: 'Total 컬럼 못 찾음' };
+  if (janCol < 0) return { error: 'Jan 컬럼 못 찾음' };
+  const carriers = [];
+  for (let r = row + 1; r <= rowEnd; r++){
+    const no = cellVal(ws, r, noCol);
+    const cust = cellVal(ws, r, custCol);
+    const total = cellVal(ws, r, totalCol);
+    if (cust == null) continue;
+    if (typeof cust === 'string' && ['total','volume',''].includes(String(cust).toLowerCase().trim())) continue;
+    if (typeof no !== 'number') continue;
+    if (typeof total !== 'number' || total <= 0) continue;
+    const monthly = [];
+    for (let i = 0; i < 12; i++){
+      const v = cellVal(ws, r, janCol + i);
+      monthly.push(typeof v === 'number' ? v : 0);
+    }
+    carriers.push({ code: String(cust).trim(), total: Number(total), monthly });
+  }
+  return { carriers };
+}
+
+// 'by SL' 시트 (2025/2026): Total 위치가 다름(SL Total), Jan~Dec 그룹이 여러 개
+// 첫 'Total' 헤더(=SL Total) + 첫 'Jan' 그룹(=통합 월별)
+function extractCarrierPortBySL(ws){
+  const { rowEnd, colEnd } = sheetDims(ws);
+  const hdr = findCarrierHeader(ws, rowEnd);
+  if (!hdr){ return { error: 'by SL 헤더(No/Customer) 못 찾음' }; }
+  const { row, noCol, custCol, totalCol, janCol } = hdr;
+  if (janCol < 0) return { error: 'by SL Jan 컬럼 못 찾음' };
+  const carriers = [];
+  for (let r = row + 1; r <= rowEnd; r++){
+    const no = cellVal(ws, r, noCol);
+    const cust = cellVal(ws, r, custCol);
+    if (typeof no !== 'number') continue;
+    if (cust == null) continue;
+    // SL Total은 가장 큰 Total (보통 SL+OF 합산값)
+    const total = (totalCol >= 0) ? cellVal(ws, r, totalCol) : null;
+    if (typeof total !== 'number' || total <= 0) continue;
+    const monthly = [];
+    for (let i = 0; i < 12; i++){
+      const v = cellVal(ws, r, janCol + i);
+      monthly.push(typeof v === 'number' ? v : 0);
+    }
+    carriers.push({ code: String(cust).trim(), total: Number(total), monthly });
+  }
+  return { carriers };
+}
+
+// 'Gathering' 시트 (2024): Jan/전배(Jan)/Feb/전배(Feb)... 페어
+function extractCarrierPortGathering(ws){
+  const { rowEnd, colEnd } = sheetDims(ws);
+  // 헤더 행 검색 (No/Customer/Total + Jan)
+  let row = -1, noCol = -1, custCol = -1, totalCol = -1, janCol = -1;
+  for (let r = 0; r < Math.min(15, rowEnd); r++){
+    let noC = -1, custC = -1, totalC = -1, janC = -1;
+    for (let c = 0; c <= colEnd; c++){
+      const v = cellVal(ws, r, c);
+      if (v === 'No' && noC === -1) noC = c;
+      else if (v === 'Customer' && custC === -1) custC = c;
+      else if (v === 'Total' && totalC === -1) totalC = c;
+      else if (v === 'Jan' && janC === -1) janC = c;
+    }
+    if (noC >= 0 && custC === noC + 1 && totalC === custC + 1 && janC === totalC + 1){
+      row = r; noCol = noC; custCol = custC; totalCol = totalC; janCol = janC;
+      break;
+    }
+  }
+  if (row < 0) return { error: 'Gathering 헤더 행 못 찾음' };
+  const carriers = [];
+  for (let r = row + 1; r <= rowEnd; r++){
+    const no = cellVal(ws, r, noCol);
+    const cust = cellVal(ws, r, custCol);
+    const total = cellVal(ws, r, totalCol);
+    if (typeof no !== 'number') continue;
+    if (cust == null || (typeof cust === 'string' && cust.toLowerCase().trim() === 'total')) continue;
+    if (typeof total !== 'number' || total <= 0) continue;
+    const monthly = [];
+    for (let i = 0; i < 12; i++){
+      const b = cellVal(ws, r, janCol + 2 * i);
+      const a = cellVal(ws, r, janCol + 2 * i + 1);
+      monthly.push((typeof b === 'number' ? b : 0) + (typeof a === 'number' ? a : 0));
+    }
+    carriers.push({ code: String(cust).trim(), total: Number(total), monthly });
+  }
+  return { carriers };
+}
+
+// ===== by Service: 9개 터미널 시트, 헤더 = Alliance/Service/Zone + Jan~Dec =====
+function findServiceHeader(ws){
+  const { rowEnd, colEnd } = sheetDims(ws);
+  for (let r = 0; r < Math.min(15, rowEnd); r++){
+    let allianceCol = -1, serviceCol = -1, zoneCol = -1, janCol = -1, totalCol = -1;
+    for (let c = 0; c <= colEnd; c++){
+      const raw = cellVal(ws, r, c);
+      const v = (typeof raw === 'string') ? raw.trim() : raw;
+      if (v === 'Alliance' && allianceCol === -1) allianceCol = c;
+      else if (v === 'Service' && serviceCol === -1) serviceCol = c;
+      else if (v === 'Zone' && zoneCol === -1) zoneCol = c;
+      else if (v === 'Jan' && janCol === -1) janCol = c;
+      else if (v === 'Total' && totalCol === -1) totalCol = c;
+    }
+    if (serviceCol >= 0 && janCol >= 0){
+      return { row: r, allianceCol, serviceCol, zoneCol, janCol, totalCol };
+    }
+  }
+  return null;
+}
+
+function extractServiceTerminal(ws){
+  const { rowEnd } = sheetDims(ws);
+  const hdr = findServiceHeader(ws);
+  if (!hdr) return { error: '헤더 행(Service/Jan)을 찾을 수 없음' };
+  const { row, allianceCol, serviceCol, zoneCol, janCol, totalCol } = hdr;
+  const services = [];
+  let lastAlliance = null;
+  for (let r = row + 1; r <= rowEnd; r++){
+    let sname = cellVal(ws, r, serviceCol);
+    if (typeof sname === 'string') sname = sname.trim();
+    if (!sname){
+      lastAlliance = null;
+      continue;
+    }
+    if (typeof sname === 'string' && ['total','합계','sum'].includes(sname.toLowerCase().trim())) continue;
+    const alliance = allianceCol >= 0 ? cellVal(ws, r, allianceCol) : null;
+    if (alliance) lastAlliance = String(alliance).trim();
+    let zone = zoneCol >= 0 ? cellVal(ws, r, zoneCol) : null;
+    if (typeof zone === 'string') zone = zone.trim();
+    const monthly = [];
+    for (let i = 0; i < 12; i++){
+      const v = cellVal(ws, r, janCol + i);
+      monthly.push(typeof v === 'number' ? v : 0);
+    }
+    let total = totalCol >= 0 ? cellVal(ws, r, totalCol) : null;
+    if (typeof total !== 'number' || total <= 0){
+      total = monthly.reduce((a,b)=>a+b, 0);
+    }
+    if (total <= 0) continue;
+    services.push({
+      name: String(sname),
+      alliance: lastAlliance || '',
+      zone: zone || '',
+      total: Number(total),
+      monthly,
+    });
+  }
+  return { services };
+}
+
+// by Service 엑셀 처리 → { BPT: [...], PNC: [...], ... }
+function processByServiceWorkbook(wb, year){
+  const result = {};
+  const TERM_SHEETS_2025 = { PNC:'PNC', PNIT:'PNIT', HJNC:'HJNC', HPNT:'HPNT', BNCT:'BNCT', BCT:'BCT', HBCT:'HBCT', BPT:'BPT', DGT:'DGT' };
+  const TERM_SHEETS_2026 = { PNC:'DPWB', PNIT:'PNIT', HJNC:'HJNC', HPNT:'HPNT', BNCT:'BNCT', BCT:'BCT', HBCT:'HBCT', BPT:'BPT', DGT:'DGT' };
+  const map = year === '2026' ? TERM_SHEETS_2026 : TERM_SHEETS_2025;
+  Object.entries(map).forEach(([code, sh]) => {
+    const ws = wb.Sheets[sh];
+    if (!ws){
+      log(`  ⚠ '${sh}' 시트 없음 (서비스: ${code})`);
+      return;
+    }
+    const res = extractServiceTerminal(ws);
+    if (res.error){
+      log(`  ⚠ ${code}(${sh}): ${res.error}`);
+      return;
+    }
+    result[code] = res.services;
+    log(`  ✓ ${code}(${sh}): ${res.services.length}개 서비스, 합계 ${Math.round(res.services.reduce((s,c)=>s+c.total,0)).toLocaleString()}`);
+  });
+  return result;
+}
+
+// ===== by Terminal: 시트 = 연도별 (예: '26년'), 시트 내 부산항 + 9개 터미널 블록 =====
+// 한 블록: '총 계', '수출입 소계', 'FULL 소계', '수 입'(FULL), '수 출'(FULL), '환 적'(FULL),
+//          '(타부두 환적물량)', 'EMPTY 소계', '수 입'(EMPTY), '수 출'(EMPTY), '환 적'(EMPTY), '(타부두 환적물량)', '타부두 비중'
+// 컬럼: B~M (1~12) = 1월~12월, N (13) = 누계
+function extractTerminalDataBlock(ws, startRow, maxRowsScan){
+  const result = {};
+  let inFull = false, inEmpty = false;
+  let lastRow = startRow;
+  for (let r = startRow; r < startRow + maxRowsScan && r < 200; r++){
+    const labelRaw = cellVal(ws, r, 0);
+    if (labelRaw == null) continue;
+    const label = String(labelRaw).trim();
+    // 다음 터미널 이름(짧은 단어 / 영문 대문자) 만나면 블록 종료
+    if (r > startRow && /^[A-Z][A-Za-z()\s]{0,15}$/.test(label) && !['총 계','수출입 소계','FULL 소계','EMPTY 소계'].includes(label)){
+      return { result, nextRow: r };
+    }
+    const monthly = [];
+    for (let c = 1; c <= 12; c++){
+      const v = cellVal(ws, r, c);
+      monthly.push(typeof v === 'number' ? v : 0);
+    }
+    const cumulRaw = cellVal(ws, r, 13);
+    const cumul = (typeof cumulRaw === 'number') ? cumulRaw : monthly.reduce((a,b)=>a+b, 0);
+    if (label === '총 계'){ result.total = { monthly, cumul }; lastRow = r; }
+    else if (label === '수출입 소계'){ result.tradeSub = { monthly, cumul }; lastRow = r; }
+    else if (label === 'FULL 소계'){ result.fullSub = { monthly, cumul }; inFull = true; inEmpty = false; lastRow = r; }
+    else if (label === 'EMPTY 소계'){ result.emptySub = { monthly, cumul }; inFull = false; inEmpty = true; lastRow = r; }
+    else if (label === '수 입'){
+      if (inFull) result.fullImp = { monthly, cumul };
+      else if (inEmpty) result.emptyImp = { monthly, cumul };
+      lastRow = r;
+    }
+    else if (label === '수 출'){
+      if (inFull) result.fullExp = { monthly, cumul };
+      else if (inEmpty) result.emptyExp = { monthly, cumul };
+      lastRow = r;
+    }
+    else if (label === '환 적'){
+      if (inFull) result.fullTs = { monthly, cumul };
+      else if (inEmpty) result.emptyTs = { monthly, cumul };
+      lastRow = r;
+    }
+    // (타부두 환적물량), 타부두 비중 등은 skip
+  }
+  return { result, nextRow: lastRow + 1 };
+}
+
+function extractTerminalSheet(ws){
+  const { rowEnd } = sheetDims(ws);
+  // 첫 블록: 부산항 전체 (시트 제목 다음 row 2의 헤더, 그 다음부터 데이터 = r=2부터, 0-based)
+  const portBlock = extractTerminalDataBlock(ws, 2, 16);
+  const port = portBlock.result;
+  // 그 후 각 터미널 블록
+  const terminals = {};
+  let r = portBlock.nextRow;
+  while (r < rowEnd){
+    // 다음 터미널 이름 찾기
+    const nameRaw = cellVal(ws, r, 0);
+    if (nameRaw == null){ r++; continue; }
+    const name = String(nameRaw).trim();
+    // 헤더 row(다음 row가 '1월' 같은 헤더)
+    const nextLabel = cellVal(ws, r + 1, 1);
+    if (nextLabel !== '1월'){ r++; continue; }
+    // 터미널 이름 정규화 (DPWB → PNC로 통합, 'BPT (감만)' 같은 변형 skip)
+    let code = name;
+    if (code === 'DPWB') code = 'PNC';
+    if (!['PNC','BPT','HJNC','HPNT','PNIT','BNCT','BCT','HBCT','DGT'].includes(code)){
+      // 알려진 9개 외엔 skip (예: 'BPT (감만)', 'DPCT' 등)
+      r++; continue;
+    }
+    // 블록 데이터 추출
+    const block = extractTerminalDataBlock(ws, r + 2, 16);
+    if (Object.keys(block.result).length > 0){
+      // tsTotal 합성 (fullTs + emptyTs)
+      const ft = block.result.fullTs && block.result.fullTs.monthly;
+      const et = block.result.emptyTs && block.result.emptyTs.monthly;
+      if (ft && et){
+        const tsMonthly = ft.map((v,i) => v + (et[i] || 0));
+        block.result.tsTotal = { monthly: tsMonthly, cumul: tsMonthly.reduce((a,b)=>a+b, 0) };
+      }
+      terminals[code] = block.result;
+    }
+    r = block.nextRow;
+  }
+  return { port, terminals };
+}
+
+function processByTerminalWorkbook(wb, year){
+  // 시트명 '26년' = 2026
+  const yy = String(year).slice(2);
+  const sheetName = `${yy}년`;
+  const ws = wb.Sheets[sheetName];
+  if (!ws){
+    log(`  ⚠ '${sheetName}' 시트가 없습니다 (사용 가능: ${wb.SheetNames.join(', ')})`);
+    return null;
+  }
+  log(`  · '${sheetName}' 시트 추출 중...`);
+  const result = extractTerminalSheet(ws);
+  if (!result.port || Object.keys(result.terminals).length === 0){
+    log(`  ⚠ 추출 결과 비어있음`);
+    return null;
+  }
+  log(`    ✓ port: ${result.port.total ? Math.round(result.port.total.cumul).toLocaleString()+' TEU' : '?'}`);
+  Object.entries(result.terminals).forEach(([code, data]) => {
+    const t = data.total ? Math.round(data.total.cumul).toLocaleString() : '?';
+    log(`    ✓ ${code}: ${t} TEU`);
+  });
+  return result;
+}
+
+// by Line 엑셀 처리 → { port: [...], byTerminal: {BPT, HBCT, ...} }
+function processByLineWorkbook(wb, year){
+  const result = { port: null, byTerminal: {} };
+  const TERM_SHEETS_2024 = { PNC:'PNC', PNIT:'PNIT', HJNC:'HJNC', HPNT:'HPNT', BNCT:'BNCT', BCT:'BCT', HBCT:'HBCT', BPT:'BPT', DGT:'DGT' };
+  const TERM_SHEETS_2526 = { PNC:'PNC', PNIT:'PNIT', HJNC:'HJNC', HPNT:'HPNT', BNCT:'BNCT', BCT:'BCT', HBCT:'HBCT', BPT:'BPT', DGT:'DGT' };
+  const TERM_SHEETS_2026 = { PNC:'DPWB', PNIT:'PNIT', HJNC:'HJNC', HPNT:'HPNT', BNCT:'BNCT', BCT:'BCT', HBCT:'HBCT', BPT:'BPT', DGT:'DGT' };
+
+  // 부산항 전체
+  if (year === '2024'){
+    const sh = wb.Sheets['Gathering'];
+    if (sh){
+      log(`  · 'Gathering' 시트 추출 중...`);
+      const res = extractCarrierPortGathering(sh);
+      if (res.error) log(`    ⚠ ${res.error}`);
+      else { result.port = res.carriers; log(`    ✓ ${res.carriers.length}개 선사`); }
+    } else {
+      log(`  ⚠ 'Gathering' 시트 없음 (2024)`);
+    }
+  } else {
+    const sh = wb.Sheets['by SL'];
+    if (sh){
+      log(`  · 'by SL' 시트 추출 중...`);
+      const res = extractCarrierPortBySL(sh);
+      if (res.error) log(`    ⚠ ${res.error}`);
+      else { result.port = res.carriers; log(`    ✓ ${res.carriers.length}개 선사`); }
+    } else {
+      log(`  ⚠ 'by SL' 시트 없음`);
+    }
+  }
+
+  // 9개 터미널 — 2026이면 PNC가 DPWB로
+  const map = year === '2026' ? TERM_SHEETS_2026 : TERM_SHEETS_2024;
+  Object.entries(map).forEach(([code, sh]) => {
+    const ws = wb.Sheets[sh];
+    if (!ws){
+      log(`  ⚠ '${sh}' 시트 없음 (터미널: ${code})`);
+      return;
+    }
+    const res = extractCarrierTerminal(ws, sh);
+    if (res.error){
+      log(`  ⚠ ${code}(${sh}): ${res.error}`);
+      return;
+    }
+    result.byTerminal[code] = res.carriers;
+    log(`  ✓ ${code}(${sh}): ${res.carriers.length}개 선사, 합계 ${Math.round(res.carriers.reduce((s,c)=>s+c.total,0)).toLocaleString()}`);
+  });
+
+  return result;
+}
+
+// 현재 저장된 데이터 정보 표시
+async function refreshCurrentInfo(){
+  const box = document.getElementById('currentDataInfo');
+  try {
+    const { data: row, error } = await sb.from('dashboard_state').select('data, updated_at, updated_by').eq('id', 'current').maybeSingle();
+    if (error) throw error;
+    if (!row || !row.data || Object.keys(row.data).length === 0){
+      box.innerHTML = `<b>현재 저장된 데이터: 없음</b><br><small>업로드 전이라 대시보드는 기본 자료(data.js)를 보여줍니다.</small>`;
+      return;
+    }
+    const d = row.data;
+    const lines = [];
+    if (d.yearlyTerminals) lines.push(`yearlyTerminals: ${Object.keys(d.yearlyTerminals).join(', ')}`);
+    if (d.yearlyCarriers) {
+      const parts = Object.entries(d.yearlyCarriers).map(([y, v]) => {
+        const portN = v.port ? v.port.length : 0;
+        const termN = v.byTerminal ? Object.keys(v.byTerminal).length : 0;
+        return `${y}(port:${portN}, byTerm:${termN}터미널)`;
+      });
+      lines.push(`yearlyCarriers: ${parts.join(', ')}`);
+    }
+    if (d.yearlyServices) {
+      const parts = Object.entries(d.yearlyServices).map(([y, v]) => `${y}(${Object.keys(v).length}터미널)`);
+      lines.push(`yearlyServices: ${parts.join(', ')}`);
+    }
+    if (d.latestReport) lines.push(`latestReport: ${d.latestReport.label || ''}`);
+    const when = row.updated_at ? new Date(row.updated_at).toLocaleString('ko-KR') : '?';
+    box.innerHTML =
+      `<b>현재 저장된 데이터:</b> 마지막 업데이트 ${when} · by ${row.updated_by || '?'}<br>` +
+      `<small>${lines.join('<br>')}</small>`;
+  } catch (e) {
+    box.innerHTML = `<b>조회 실패:</b> ${e.message || e}`;
+  }
+}
+refreshCurrentInfo();
+
+// 처리 버튼
+document.getElementById('btnProcess').addEventListener('click', async () => {
+  logClear();
+  const year = document.getElementById('uploadYear').value;
+  const lineInput = document.getElementById('fileByLine');
+  const fLine = (lineInput.files && lineInput.files[0]) || lineInput._droppedFile;
+  const svcInput = document.getElementById('fileByService');
+  const fSvc = (svcInput.files && svcInput.files[0]) || svcInput._droppedFile;
+  const tmlInput = document.getElementById('fileByTerminal');
+  const fTml = (tmlInput.files && tmlInput.files[0]) || tmlInput._droppedFile;
+  if (!fLine && !fSvc && !fTml){
+    log('⚠ 파일을 하나 이상 선택해주세요.', 'log-err');
+    return;
+  }
+  const btn = document.getElementById('btnProcess');
+  btn.disabled = true;
+  btn.textContent = '처리 중...';
+
+  try {
+    // 현재 저장된 data fetch (먼저 한 번)
+    log(`💾 현재 저장된 데이터 fetch...`);
+    const { data: row } = await sb.from('dashboard_state').select('data').eq('id','current').maybeSingle();
+    const current = (row && row.data && typeof row.data === 'object') ? row.data : {};
+
+    const processedFiles = [];
+
+    // ===== by Line =====
+    if (fLine){
+      log(`📂 by Line 파일 읽기: ${fLine.name}`);
+      const buf = await readFileBuffer(fLine);
+      const wb = XLSX.read(buf, { type: 'array' });
+      log(`  시트 ${wb.SheetNames.length}개: ${wb.SheetNames.join(', ')}`);
+      log(`📊 ${year}년 by Line 추출...`);
+      const lineResult = processByLineWorkbook(wb, year);
+      if (!lineResult.port && Object.keys(lineResult.byTerminal).length === 0){
+        log(`  ⚠ by Line 추출 결과 비어있음`, 'log-err');
+      } else {
+        if (!current.yearlyCarriers) current.yearlyCarriers = {};
+        current.yearlyCarriers[year] = {
+          port: lineResult.port || (current.yearlyCarriers[year] && current.yearlyCarriers[year].port) || [],
+          byTerminal: lineResult.byTerminal,
+        };
+        log(`  ✓ yearlyCarriers.${year} 갱신`);
+        processedFiles.push({ file: fLine, kind: 'line' });
+      }
+    }
+
+    // ===== by Service =====
+    if (fSvc){
+      log(`📂 by Service 파일 읽기: ${fSvc.name}`);
+      const buf = await readFileBuffer(fSvc);
+      const wb = XLSX.read(buf, { type: 'array' });
+      log(`  시트 ${wb.SheetNames.length}개: ${wb.SheetNames.join(', ')}`);
+      log(`📊 ${year}년 by Service 추출...`);
+      const svcResult = processByServiceWorkbook(wb, year);
+      if (!svcResult || Object.keys(svcResult).length === 0){
+        log(`  ⚠ by Service 추출 결과 비어있음`, 'log-err');
+      } else {
+        if (!current.yearlyServices) current.yearlyServices = {};
+        current.yearlyServices[year] = svcResult;
+        log(`  ✓ yearlyServices.${year} 갱신`);
+        processedFiles.push({ file: fSvc, kind: 'service' });
+      }
+    }
+
+    // ===== by Terminal =====
+    if (fTml){
+      log(`📂 by Terminal 파일 읽기: ${fTml.name}`);
+      const buf = await readFileBuffer(fTml);
+      const wb = XLSX.read(buf, { type: 'array' });
+      log(`  시트 ${wb.SheetNames.length}개: ${wb.SheetNames.join(', ')}`);
+      log(`📊 ${year}년 by Terminal 추출...`);
+      const tmlResult = processByTerminalWorkbook(wb, year);
+      if (!tmlResult){
+        log(`  ⚠ by Terminal 추출 실패`, 'log-err');
+      } else {
+        if (!current.yearlyTerminals) current.yearlyTerminals = {};
+        current.yearlyTerminals[year] = tmlResult;
+        log(`  ✓ yearlyTerminals.${year} 갱신`);
+        // 부산항 장기 시계열(yearlyPort)도 같이 갱신 — port.total.monthly 사용
+        if (tmlResult.port && tmlResult.port.total){
+          if (!current.yearlyPort) current.yearlyPort = {};
+          const monthly = tmlResult.port.total.monthly;
+          let monthsAvailable = 0;
+          for (let i = 0; i < monthly.length; i++) if (monthly[i] > 0) monthsAvailable = i + 1;
+          current.yearlyPort[year] = {
+            monthly, cumul: tmlResult.port.total.cumul, monthsAvailable
+          };
+          log(`  ✓ yearlyPort.${year} 갱신 (가용 ${monthsAvailable}개월)`);
+        }
+        processedFiles.push({ file: fTml, kind: 'terminal' });
+      }
+    }
+
+    if (processedFiles.length === 0){
+      throw new Error('처리된 파일이 없습니다.');
+    }
+
+    // upsert
+    log(`☁ Supabase 저장 중...`);
+    const info = await getSessionInfo();
+    const { error: upErr } = await sb.from('dashboard_state').upsert({
+      id: 'current',
+      data: current,
+      updated_at: new Date().toISOString(),
+      updated_by: info ? info.email : 'unknown',
+    });
+    if (upErr) throw upErr;
+    log(`✅ 저장 완료. 대시보드 페이지를 새로고침하면 반영됩니다.`, 'log-ok');
+
+    invalidateDashboardCache();
+    refreshCurrentInfo();
+
+    // 체크리스트 자동 체크
+    processedFiles.forEach(({ file }) => {
+      const meta = parseUploadFilename(file.name);
+      if (meta.checkId && meta.year && meta.month){
+        const ym = `${meta.year}-${String(meta.month).padStart(2,'0')}`;
+        const key = `admin_checklist:${ym}`;
+        let state = {};
+        try { state = JSON.parse(localStorage.getItem(key) || '{}'); } catch {}
+        state[meta.checkId] = true;
+        localStorage.setItem(key, JSON.stringify(state));
+        log(`📋 체크리스트 자동 체크: ${ym} → ${meta.kind}`, 'log-ok');
+        const monInput = document.getElementById('adminMonth');
+        if (monInput) monInput.value = ym;
+      }
+    });
+    if (typeof render === 'function') render();
+  } catch (err) {
+    console.error(err);
+    log(`❌ 오류: ${err.message || err}`, 'log-err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '▶ 파일 처리 + 저장';
+  }
+});
+
+// ===================================================================
+// BPT raw 3종 처리
+// ===================================================================
+const bptLogBox = document.getElementById('bptUploadLog');
+function bptLog(msg, cls){
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  bptLogBox.appendChild(line);
+  bptLogBox.scrollTop = bptLogBox.scrollHeight;
+}
+function bptLogClear(){ bptLogBox.innerHTML = ''; }
+
+
+// 신선대/감만 모선별 raw 컬럼명 (헤더 이름 기준 — idx는 동적 탐지)
+const BERTH_KEYS = [
+  'GDIS20F','GDIS20M','GDIS40F','GDIS40M','GDIS45F','GDIS45M',
+  'GLOD20F','GLOD20M','GLOD40F','GLOD40M','GLOD45F','GLOD45M',
+  'TSDIS20F','TSDIS20M','TSDIS40F','TSDIS40M','TSDIS45F','TSDIS45M',
+  'TSLOD20F','TSLOD20M','TSLOD40F','TSLOD40M','TSLOD45F','TSLOD45M',
+  'TTDIS20F','TTDIS20M','TTDIS40F','TTDIS40M','TTDIS45F','TTDIS45M',
+  'TTLOD20F','TTLOD20M','TTLOD40F','TTLOD40M','TTLOD45F','TTLOD45M',
+];
+const SHIFT_SIZES_ORDER = ['20F','20M','40F','40M','45F','45M'];
+const SHIFT_PREFIXES = ['SHH','SHY','SHD'];
+
+// raw 시트 → { GDIS20F: N, ..., SH_20F: N, ..., shiftingTEU: T }
+// 헤더 row에서 컬럼명을 직접 찾아 idx를 동적으로 매핑 (SheetJS의 시트 범위 시프트 이슈 회피)
+function aggregateBerthSheet(ws){
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, blankrows: false });
+  const header = rows[0] || [];
+  const colMap = {};
+  header.forEach((h, i) => {
+    if (h != null) colMap[String(h).trim()] = i;
+  });
+  const shipCol = colMap['SHIP_YYMM'];
+  const shipSeqCol = colMap['SHIP_SEQ'];  // 척수 카운트용
+
+  const result = {};
+  BERTH_KEYS.forEach(k => { result[k] = 0; });
+  SHIFT_SIZES_ORDER.forEach(sz => { result['SH_' + sz] = 0; });
+  result.shiftingTEU = 0;
+  result._dataRows = 0;
+  const shipSet = new Set();  // unique SHIP_SEQ → 척수
+
+  for (let r = 1; r < rows.length; r++){
+    const row = rows[r] || [];
+    const ship = (shipCol !== undefined) ? row[shipCol] : row[1];
+    if (typeof ship !== 'number' && !(typeof ship === 'string' && /^\d/.test(ship))) continue;
+    result._dataRows++;
+    if (shipSeqCol !== undefined){
+      const seq = row[shipSeqCol];
+      if (seq !== null && seq !== undefined && seq !== '') shipSet.add(seq);
+    }
+
+    BERTH_KEYS.forEach(k => {
+      const idx = colMap[k];
+      if (idx === undefined) return;
+      const v = row[idx];
+      if (typeof v === 'number') result[k] += v;
+    });
+
+    SHIFT_PREFIXES.forEach(prefix => {
+      SHIFT_SIZES_ORDER.forEach(sz => {
+        const idx = colMap[prefix + sz];
+        if (idx === undefined) return;
+        const v = row[idx];
+        if (typeof v === 'number') result['SH_' + sz] += v;
+      });
+    });
+  }
+  result.shipCount = shipSet.size;
+  // TEU 환산 (20=1, 40/45=2)
+  SHIFT_SIZES_ORDER.forEach(sz => {
+    const van = result['SH_' + sz];
+    const sn = parseInt(sz, 10);
+    result.shiftingTEU += sn === 20 ? van : van * 2;
+  });
+  // 진단
+  result._diag = {};
+  ['GDIS','GLOD','TSDIS','TSLOD','TTDIS','TTLOD'].forEach(prefix => {
+    let s = 0;
+    ['20F','40F','45F','20M','40M','45M'].forEach(sz => { s += result[prefix+sz] || 0; });
+    result._diag[prefix] = s;
+  });
+  let shSum = 0;
+  SHIFT_SIZES_ORDER.forEach(sz => { shSum += result['SH_'+sz] || 0; });
+  result._diag.SH_VAN = shSum;
+  result._diag.shipCol = shipCol;  // 헤더 매핑 위치 디버깅
+  return result;
+}
+
+// 신선대/감만 합계 → 24행 결과 (LOCAL 수입 6 + LOCAL 수출 6 + 자T/S 6 + 타T/S 6)
+function computeBerthResult(agg){
+  // 한 부두의 결과: { rows: 24개 row, totalVAN, totalTEU, fullVAN, emptyVAN, shifting }
+  // 각 row: { group: 'LOCAL 수입'/...,  size: '20F'/.., van: N, teu: N }
+  const SIZE_KEYS = ['20F','40F','45F','20M','40M','45M'];
+  const GROUPS = [
+    { label:'LOCAL 수입', prefix:'GDIS' },
+    { label:'LOCAL 수출', prefix:'GLOD' },
+    { label:'자T/S',     prefixSum:['TSDIS','TSLOD'] },
+    { label:'타T/S',     prefixSum:['TTDIS','TTLOD'] },
+  ];
+  const rows = [];
+  GROUPS.forEach(g => {
+    SIZE_KEYS.forEach(sz => {
+      let van = 0;
+      if (g.prefix){
+        van = agg[g.prefix + sz] || 0;
+      } else {
+        g.prefixSum.forEach(p => van += (agg[p + sz] || 0));
+      }
+      rows.push({ group: g.label, size: sz, van });
+    });
+  });
+  // TEU 환산 — 각 그룹 6행 단위로
+  // 그룹별 TEU = van[20F] + van[20M] + (van[40F]+van[45F]+van[40M]+van[45M]) * 2
+  const groupTotals = GROUPS.map((g, gi) => {
+    const start = gi * 6;
+    const g20F = rows[start].van, g40F = rows[start+1].van, g45F = rows[start+2].van;
+    const g20M = rows[start+3].van, g40M = rows[start+4].van, g45M = rows[start+5].van;
+    const teu = g20F + g20M + (g40F + g45F + g40M + g45M) * 2;
+    const van = g20F + g40F + g45F + g20M + g40M + g45M;
+    return { label: g.label, van, teu };
+  });
+  const totalVAN = groupTotals.reduce((s,g)=>s+g.van, 0);
+  const totalTEU = groupTotals.reduce((s,g)=>s+g.teu, 0);
+  // FULL = (LOCAL 수입+수출 + 자T/S + 타T/S) 의 F 사이즈 only, 단 40F/45F는 2배
+  // D35 수식 풀어서 보면: F 사이즈 VAN을 TEU로 환산한 합. 즉 fullTEU.
+  // 단순화: full = TEU 중 F 사이즈만 합산
+  let fullTEU = 0, emptyTEU = 0;
+  rows.forEach(r => {
+    const isFull = r.size.endsWith('F');
+    const isEmpty = r.size.endsWith('M');
+    const sizeNum = parseInt(r.size, 10);
+    const teu = sizeNum === 20 ? r.van : r.van * 2;
+    if (isFull) fullTEU += teu;
+    if (isEmpty) emptyTEU += teu;
+  });
+  return { rows, groupTotals, totalVAN, totalTEU, fullTEU, emptyTEU, shifting: agg.shiftingTEU, ships: agg.shipCount || 0 };
+}
+
+// 시트명 패턴 — 'YYYY.MM' (예: '2026.04')
+const BPT_SHEET_REGEX = /^(20\d{2})\.(0[1-9]|1[0-2])$/;
+
+// 하역료 시트 → 선사 배열 (마지막 '합 계' 행 자동 제외)
+function extractRevenueSheet(ws){
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, blankrows: false });
+  const carriers = [];
+  for (let r = 2; r < rows.length; r++){
+    const row = rows[r] || [];
+    const code = row[0];
+    if (!code || typeof code !== 'string') continue;
+    const trimmed = String(code).trim();
+    // 합계/total 행 제외 (raw 마지막에 '합 계' 행이 있음 → 데이터로 처리하면 합산 두 배)
+    const lc = trimmed.toLowerCase().replace(/\s+/g, '');
+    if (['합계','total','sum','계','소계'].includes(lc)) continue;
+    carriers.push({
+      code: trimmed,
+      name: row[1] ? String(row[1]).trim() : '',
+      contract: row[3] ? String(row[3]).trim() : '',
+      local: typeof row[4] === 'number' ? row[4] : 0,
+      tts: typeof row[5] === 'number' ? row[5] : 0,
+      sts: typeof row[6] === 'number' ? row[6] : 0,
+      full: typeof row[7] === 'number' ? row[7] : 0,
+      empty: typeof row[8] === 'number' ? row[8] : 0,
+      total: typeof row[9] === 'number' ? row[9] : 0,
+    });
+  }
+  return carriers;
+}
+
+// 처리 버튼 — 파일 안의 모든 'YYYY.MM' 시트를 자동 탐지해 처리
+document.getElementById('btnBptProcess').addEventListener('click', async () => {
+  bptLogClear();
+  const fSin = (document.getElementById('bptFileSinseondae').files[0]) || document.getElementById('bptFileSinseondae')._droppedFile;
+  const fGam = (document.getElementById('bptFileGamman').files[0]) || document.getElementById('bptFileGamman')._droppedFile;
+  const fRev = (document.getElementById('bptFileRevenue').files[0]) || document.getElementById('bptFileRevenue')._droppedFile;
+  if (!fSin && !fGam && !fRev){ bptLog('⚠ 파일을 하나 이상 선택해주세요.', 'log-err'); return; }
+
+  const btn = document.getElementById('btnBptProcess');
+  btn.disabled = true; btn.textContent = '처리 중...';
+
+  try {
+    bptLog(`💾 현재 BPT 데이터 fetch...`);
+    const { data: row } = await sb.from('dashboard_state').select('data').eq('id','current').maybeSingle();
+    const current = (row && row.data && typeof row.data === 'object') ? row.data : {};
+    if (!current.bptData) current.bptData = {};
+
+    // 파일별로 시트 목록 추출 — 각 파일에서 'YYYY.MM' 시트만 처리
+    async function processFile(file, label, handler){
+      if (!file) return [];
+      bptLog(`📂 ${label}: ${file.name}`);
+      const wb = XLSX.read(await readFileBuffer(file), { type: 'array' });
+      const monthSheets = wb.SheetNames.filter(n => BPT_SHEET_REGEX.test(n));
+      bptLog(`  · 전체 시트 ${wb.SheetNames.length}개 / 월별 시트 ${monthSheets.length}개 (${monthSheets.join(', ') || '-'})`);
+      if (!monthSheets.length){
+        bptLog(`  ⚠ 'YYYY.MM' 형식 시트가 없습니다 — skip`, 'log-err');
+        return [];
+      }
+      const processed = [];
+      monthSheets.forEach(sheetName => {
+        if (!current.bptData[sheetName]) current.bptData[sheetName] = {};
+        try {
+          handler(wb.Sheets[sheetName], sheetName, current.bptData[sheetName]);
+          processed.push(sheetName);
+        } catch (e) {
+          bptLog(`    ⚠ ${sheetName} 처리 실패: ${e.message}`, 'log-err');
+        }
+      });
+      return processed;
+    }
+
+    const sinMonths = await processFile(fSin, '신선대 모선별', (ws, sheetName, md) => {
+      const agg = aggregateBerthSheet(ws);
+      const result = computeBerthResult(agg);
+      md.sinseondae = result;
+      bptLog(`  ✓ ${sheetName} 신선대: VAN ${result.totalVAN.toLocaleString()} · TEU ${result.totalTEU.toLocaleString()} · Full ${result.fullTEU.toLocaleString()} · Empty ${result.emptyTEU.toLocaleString()} · 쉬프팅 ${Math.round(result.shifting).toLocaleString()} · 척수 ${result.ships}`);
+      const d = agg._diag;
+      bptLog(`    🔬 진단: 데이터행 ${agg._dataRows}, GDIS=${d.GDIS.toLocaleString()} GLOD=${d.GLOD.toLocaleString()} TSDIS=${d.TSDIS.toLocaleString()} TSLOD=${d.TSLOD.toLocaleString()} TTDIS=${d.TTDIS.toLocaleString()} TTLOD=${d.TTLOD.toLocaleString()} SH_VAN=${d.SH_VAN.toLocaleString()}`);
+      console.log(`[diag ${sheetName} 신선대]`, agg);
+    });
+    const gamMonths = await processFile(fGam, '감만 모선별', (ws, sheetName, md) => {
+      const agg = aggregateBerthSheet(ws);
+      const result = computeBerthResult(agg);
+      md.gamman = result;
+      bptLog(`  ✓ ${sheetName} 감만: VAN ${result.totalVAN.toLocaleString()} · TEU ${result.totalTEU.toLocaleString()} · Full ${result.fullTEU.toLocaleString()} · Empty ${result.emptyTEU.toLocaleString()} · 쉬프팅 ${Math.round(result.shifting).toLocaleString()} · 척수 ${result.ships}`);
+      const d = agg._diag;
+      bptLog(`    🔬 진단: 데이터행 ${agg._dataRows}, GDIS=${d.GDIS.toLocaleString()} GLOD=${d.GLOD.toLocaleString()} TSDIS=${d.TSDIS.toLocaleString()} TSLOD=${d.TSLOD.toLocaleString()} TTDIS=${d.TTDIS.toLocaleString()} TTLOD=${d.TTLOD.toLocaleString()} SH_VAN=${d.SH_VAN.toLocaleString()}`);
+      console.log(`[diag ${sheetName} 감만]`, agg);
+    });
+    const revMonths = await processFile(fRev, '하역료집계총괄표', (ws, sheetName, md) => {
+      const carriers = extractRevenueSheet(ws);
+      md.revenue = carriers;
+      const sum = carriers.reduce((s,c)=>s+c.total,0);
+      bptLog(`  ✓ ${sheetName} 선사 ${carriers.length}개, 합계 VAN ${sum.toLocaleString()}`);
+    });
+
+    // 신선대+감만 모두 있는 월에 대해 통합 계산
+    const allMonths = new Set([...sinMonths, ...gamMonths, ...revMonths]);
+    if (!allMonths.size){
+      throw new Error('처리된 시트가 없습니다. 파일 안의 시트명이 YYYY.MM 형식인지 확인해주세요.');
+    }
+    Array.from(allMonths).sort().forEach(sheetName => {
+      const md = current.bptData[sheetName];
+      if (md.sinseondae && md.gamman){
+        const s = md.sinseondae, g = md.gamman;
+        md.combined = {
+          rows: s.rows.map((r, i) => ({
+            group: r.group, size: r.size,
+            sinseondae: r.van, gamman: g.rows[i].van, sum: r.van + g.rows[i].van,
+          })),
+          totalVAN: s.totalVAN + g.totalVAN,
+          totalTEU: s.totalTEU + g.totalTEU,
+          fullTEU: s.fullTEU + g.fullTEU,
+          emptyTEU: s.emptyTEU + g.emptyTEU,
+          shifting: s.shifting + g.shifting,
+          ships: (s.ships || 0) + (g.ships || 0),
+        };
+        bptLog(`  ✓ ${sheetName} 통합: VAN ${md.combined.totalVAN.toLocaleString()} / TEU ${md.combined.totalTEU.toLocaleString()}`);
+      }
+      md.updatedAt = new Date().toISOString();
+    });
+    bptLog(`📊 처리된 월: ${Array.from(allMonths).sort().join(', ')}`);
+
+    // 빈 월(이전 잔재) 청소 — sinseondae/gamman/revenue/combined 다 없으면 삭제
+    const removed = [];
+    Object.keys(current.bptData).forEach(m => {
+      const d = current.bptData[m];
+      if (!d || (!d.sinseondae && !d.gamman && !d.revenue && !d.combined)){
+        delete current.bptData[m];
+        removed.push(m);
+      }
+    });
+    if (removed.length) bptLog(`🧹 빈 월 데이터 정리: ${removed.join(', ')}`);
+
+    bptLog(`☁ Supabase 저장 중...`);
+    const info = await getSessionInfo();
+    const { error: upErr } = await sb.from('dashboard_state').upsert({
+      id: 'current',
+      data: current,
+      updated_at: new Date().toISOString(),
+      updated_by: info ? info.email : 'unknown',
+    });
+    if (upErr) throw upErr;
+    bptLog(`✅ 저장 완료. bpt.html을 새로고침하면 반영됩니다.`, 'log-ok');
+    invalidateDashboardCache();
+    refreshBptInfo();
+
+    // 체크리스트 자동 체크 — 처리된 월별로 신선대/감만/하역료 항목 갱신
+    const checkMatrix = [
+      ['bpt_raw_sinseondae', sinMonths],
+      ['bpt_raw_gamman', gamMonths],
+      ['bpt_raw_revenue', revMonths],
+    ];
+    const touchedYms = new Set();
+    checkMatrix.forEach(([checkId, months]) => {
+      months.forEach(sheetName => {
+        const ym = sheetName.replace('.', '-');  // '2026.04' → '2026-04'
+        touchedYms.add(ym);
+        const key = `admin_checklist:${ym}`;
+        let state = {};
+        try { state = JSON.parse(localStorage.getItem(key) || '{}'); } catch {}
+        state[checkId] = true;
+        localStorage.setItem(key, JSON.stringify(state));
+      });
+    });
+    if (touchedYms.size){
+      bptLog(`📋 체크리스트 자동 체크: ${Array.from(touchedYms).sort().join(', ')}`, 'log-ok');
+      // 가장 최근 처리된 월로 체크리스트 화면 이동
+      const latest = Array.from(touchedYms).sort().pop();
+      const monInput = document.getElementById('adminMonth');
+      if (monInput) monInput.value = latest;
+      if (typeof render === 'function') render();
+    }
+  } catch (err) {
+    console.error(err);
+    bptLog(`❌ 오류: ${err.message || err}`, 'log-err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '▶ BPT 데이터 처리 + 저장';
+  }
+});
+
+// 로그 복사 버튼
+document.getElementById('btnBptCopyLog').addEventListener('click', async () => {
+  const box = document.getElementById('bptUploadLog');
+  const txt = box.innerText || box.textContent || '';
+  if (!txt.trim()){
+    alert('복사할 로그가 없습니다. 먼저 raw 파일을 처리해주세요.');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(txt);
+    const btn = document.getElementById('btnBptCopyLog');
+    const old = btn.textContent;
+    btn.textContent = '✅ 복사됨';
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  } catch (e) {
+    // fallback — textarea 선택
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); alert('로그가 복사됐습니다.'); }
+    catch { alert('복사 실패. 로그를 직접 드래그해서 복사해주세요.'); }
+    document.body.removeChild(ta);
+  }
+});
+
+// 현재 저장된 BPT 데이터 정보
+async function refreshBptInfo(){
+  const box = document.getElementById('bptCurrentInfo');
+  try {
+    const { data: row } = await sb.from('dashboard_state').select('data, updated_at, updated_by').eq('id','current').maybeSingle();
+    if (!row || !row.data || !row.data.bptData || Object.keys(row.data.bptData).length === 0){
+      box.innerHTML = `<b>현재 저장된 BPT 데이터: 없음</b>`;
+      return;
+    }
+    const months = Object.keys(row.data.bptData).sort();
+    const lines = months.map(m => {
+      const d = row.data.bptData[m];
+      const parts = [];
+      if (d.sinseondae) parts.push(`신선대 VAN ${d.sinseondae.totalVAN.toLocaleString()}`);
+      if (d.gamman) parts.push(`감만 VAN ${d.gamman.totalVAN.toLocaleString()}`);
+      if (d.revenue) parts.push(`선사 ${d.revenue.length}개`);
+      return `${m}: ${parts.join(' · ')}`;
+    });
+    box.innerHTML = `<b>현재 저장된 BPT 데이터:</b><br><small>${lines.join('<br>')}</small>`;
+  } catch (e){
+    box.innerHTML = `<b>조회 실패:</b> ${e.message || e}`;
+  }
+}
+refreshBptInfo();
+
+// ===== 첨부 파일 체크리스트 (기존) =====
+// 매월 모아야 할 파일 — 시리님이 직접 수정 가능한 placeholder 카테고리
+const CHECKLIST = [
+  {
+    group: '부산항 물동량 현황',
+    items: [
+      { id: 'dgt_volume_by_line', label: 'Busan Port_Volume by Line (선사별)', note: '월 말 익월 초 수신' },
+      { id: 'dgt_volume_by_service', label: 'Busan Port_Volume by Service (서비스별)', note: '월 말 익월 초 수신' },
+      { id: 'dgt_volume_by_terminal', label: 'Busan Port_Volume by Terminal (터미널별)', note: '월 말 익월 초 수신' },
+    ],
+  },
+  {
+    group: 'BPT 물동량 현황',
+    items: [
+      { id: 'bpt_raw_sinseondae', label: '선사별본선기초자료-모선별선사별(신선대)', note: '월별 시트 누적본 (예: 2026.04)' },
+      { id: 'bpt_raw_gamman', label: '선사별본선기초자료-모선별선사별(감만)', note: '월별 시트 누적본' },
+      { id: 'bpt_raw_revenue', label: '하역료집계총괄표(선사별물량)', note: '월별 시트 누적본' },
+      { id: 'bpt_yard_capacity', label: 'BPT 장치율', note: '월 초 수신 (별도 자료)' },
+    ],
+  },
+  {
+    group: '선대현황',
+    items: [
+      { id: 'bpt_service_status', label: 'BPT 선대(서비스) 상세 현황', note: '레인 관리' },
+      { id: 'bpt_window', label: 'BPT WINDOWS (신선대·감만)', note: '월 단위 갱신' },
+      { id: 'lane_change', label: 'LANE 폐쇄·추가 기록', note: '필요 시' },
+    ],
+  },
+  {
+    group: '경쟁 터미널 비교 자료',
+    items: [
+      { id: 'comp_terminal_yard', label: '경쟁 터미널 장치율 (수기)', note: '주간 단위' },
+      { id: 'comp_terminal_volume', label: '경쟁 터미널 월별 물량 (외부 공유본)', note: '월 초' },
+    ],
+  },
+  {
+    group: '보고서 작성',
+    items: [
+      { id: 'monthly_report_draft', label: '월간 부산항 물동량 현황 보고서 초안', note: '월 초 작성' },
+      { id: 'monthly_report_submit', label: '월간 보고서 팀장 제출', note: '월 초 완료' },
+    ],
+  },
+];
+
+const monthInput = document.getElementById('adminMonth');
+const today = new Date();
+monthInput.value = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}`;
+
+function storageKey(){
+  return `admin_checklist:${monthInput.value}`;
+}
+function memoKey(){
+  return `admin_memo:${monthInput.value}`;
+}
+
+function loadState(){
+  const raw = localStorage.getItem(storageKey());
+  try { return raw ? JSON.parse(raw) : {}; } catch { return {}; }
+}
+function saveState(state){
+  localStorage.setItem(storageKey(), JSON.stringify(state));
+}
+
+function render(){
+  const state = loadState();
+  const root = document.getElementById('checklistRoot');
+  let totalCnt = 0, doneCnt = 0;
+  root.innerHTML = CHECKLIST.map(group => {
+    const items = group.items.map(it => {
+      totalCnt++;
+      const checked = !!state[it.id];
+      if (checked) doneCnt++;
+      return `
+        <label class="check-row ${checked?'checked':''}">
+          <input type="checkbox" data-id="${it.id}" ${checked?'checked':''}>
+          <div class="check-body">
+            <div class="check-label">${it.label}</div>
+            <div class="check-note">${it.note || ''}</div>
+          </div>
+        </label>`;
+    }).join('');
+    return `
+      <div class="card admin-group">
+        <h3>${group.group}</h3>
+        <div class="check-list">${items}</div>
+      </div>`;
+  }).join('');
+  document.getElementById('adminSummary').textContent =
+    `${monthInput.value} · ${doneCnt}/${totalCnt} 완료 (${totalCnt>0?(doneCnt/totalCnt*100).toFixed(0):0}%)`;
+  // 핸들러
+  root.querySelectorAll('input[type=checkbox]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const st = loadState();
+      st[cb.dataset.id] = cb.checked;
+      saveState(st);
+      render();
+    });
+  });
+  // 메모 로드
+  document.getElementById('adminMemo').value = localStorage.getItem(memoKey()) || '';
+}
+render();
+
+monthInput.addEventListener('change', render);
+document.getElementById('btnResetMonth').addEventListener('click', () => {
+  if (!confirm(`${monthInput.value} 체크 상태와 메모를 모두 초기화할까요?`)) return;
+  localStorage.removeItem(storageKey());
+  localStorage.removeItem(memoKey());
+  render();
+});
+document.getElementById('adminMemo').addEventListener('input', (e) => {
+  localStorage.setItem(memoKey(), e.target.value);
+});
+
+// ===== 선대 현황 파일 업로드 (Supabase Storage) =====
+// 두 파일을 'lineup-files' 버킷에 고정 파일명으로 저장 → lineup.html이 그대로 읽음
+const LINEUP_BUCKET = 'lineup-files';
+const LINEUP_FILES = {
+  service: { input: 'lineupFileService', path: 'BPT_선대현황.xlsx', label: '선대현황' },
+  windows: { input: 'lineupFileWindows', path: 'BPT_WINDOWS.xlsx',  label: 'WINDOWS' },
+};
+const lineupLog = document.getElementById('lineupUploadLog');
+function lLog(msg, cls){
+  const d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = msg;
+  lineupLog.appendChild(d);
+  lineupLog.scrollTop = lineupLog.scrollHeight;
+}
+function lLogClear(){ lineupLog.innerHTML = ''; }
+
+// 현재 업로드 상태 표시 (마지막 갱신 시각)
+async function refreshLineupInfo(){
+  const infoBox = document.getElementById('lineupCurrentInfo');
+  try {
+    const { data, error } = await sb.storage.from(LINEUP_BUCKET).list('', { limit: 100 });
+    if (error){ infoBox.innerHTML = `<span style="color:#dc2626">버킷 조회 실패: ${error.message}</span>`; return; }
+    const map = {};
+    (data || []).forEach(f => { map[f.name] = f; });
+    const fmt = f => f ? `<b>${f.name}</b> · ${(f.metadata?.size/1024).toFixed(0) || '?'} KB · ${(f.updated_at || f.created_at || '').slice(0,16).replace('T',' ')}` : '<span style="color:var(--muted)">미업로드</span>';
+    infoBox.innerHTML = `
+      <div>① 선대현황: ${fmt(map[LINEUP_FILES.service.path])}</div>
+      <div>② WINDOWS: ${fmt(map[LINEUP_FILES.windows.path])}</div>
+    `;
+  } catch (e){
+    infoBox.innerHTML = `<span style="color:#dc2626">조회 실패: ${e.message || e}</span>`;
+  }
+}
+refreshLineupInfo();
+
+// 업로드 버튼 핸들러
+document.getElementById('btnLineupUpload').addEventListener('click', async () => {
+  lLogClear();
+  const tasks = [];
+  for (const key of Object.keys(LINEUP_FILES)){
+    const meta = LINEUP_FILES[key];
+    const input = document.getElementById(meta.input);
+    const file = (input.files && input.files[0]) || input._droppedFile;
+    if (file) tasks.push({ meta, file });
+  }
+  if (tasks.length === 0){
+    lLog('⚠ 선택된 파일이 없습니다. 먼저 파일을 끌어다 놓거나 클릭해서 선택해주세요.', 'err');
+    return;
+  }
+  lLog(`📦 업로드 시작 — ${tasks.length}개 파일`);
+  for (const { meta, file } of tasks){
+    try {
+      lLog(`  · ${meta.label}: ${file.name} (${(file.size/1024).toFixed(0)} KB) 업로드 중...`);
+      const { error } = await sb.storage.from(LINEUP_BUCKET).upload(meta.path, file, {
+        upsert: true,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      if (error){
+        lLog(`  ✗ ${meta.label} 실패: ${error.message}`, 'err');
+        continue;
+      }
+      lLog(`  ✓ ${meta.label} 업로드 완료 → ${meta.path}`, 'ok');
+    } catch (e){
+      lLog(`  ✗ ${meta.label} 예외: ${e.message || e}`, 'err');
+    }
+  }
+  lLog('✅ 모두 처리됨. 선대 페이지를 새로고침하면 반영됩니다.', 'ok');
+  refreshLineupInfo();
+});
+</script>
+</body>
+</html>
